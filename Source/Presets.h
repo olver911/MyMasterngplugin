@@ -1,0 +1,123 @@
+#pragma once
+
+#include <juce_audio_processors/juce_audio_processors.h>
+#include <vector>
+
+// Presets de fabrica. Son puntos de partida aproximados, no ajustes "magicos":
+// escucha y ajusta segun tu cancion.
+namespace Presets
+{
+    struct PV { juce::String id; float v; };
+    using Values = std::vector<PV>;
+
+    inline void apply (juce::AudioProcessorValueTreeState& apvts, const Values& vals)
+    {
+        for (auto& pv : vals)
+            if (auto* p = apvts.getParameter (pv.id))
+                p->setValueNotifyingHost (p->convertTo0to1 (pv.v));
+    }
+
+    inline void append (Values& a, const Values& b) { a.insert (a.end(), b.begin(), b.end()); }
+
+    //==========================================================================
+    // 1 - EQ estilo API 560 (31, 63, 125, 250, 500, 1k, 2k, 4k, 8k, 16k)
+    inline const juce::StringArray apiNames { "Plano", "Master suave", "Calido", "Brillante",
+                                              "Graves potentes", "Limpiar lodo", "Presencia vocal" };
+    inline Values api (int i)
+    {
+        static const float t[7][10] = {
+            {  0.0f,  0.0f,  0.0f,  0.0f,  0.0f,  0.0f,  0.0f,  0.0f,  0.0f,  0.0f },
+            {  0.0f,  1.0f,  0.5f, -1.0f,  0.0f,  0.0f,  0.5f,  1.0f,  1.5f,  2.0f },
+            {  1.0f,  1.5f,  1.0f,  0.5f,  0.0f, -0.5f, -0.5f, -1.0f, -1.5f, -2.0f },
+            { -1.0f,  0.0f,  0.0f, -0.5f,  0.0f,  0.5f,  1.0f,  2.0f,  2.5f,  3.0f },
+            {  2.0f,  3.0f,  2.0f,  0.0f, -1.0f,  0.0f,  0.0f,  0.0f,  0.5f,  1.0f },
+            {  0.0f,  0.0f, -1.0f, -2.5f, -1.0f,  0.0f,  0.0f,  0.5f,  1.0f,  1.0f },
+            { -1.0f, -0.5f,  0.0f, -1.0f,  0.0f,  1.0f,  2.5f,  1.5f,  1.0f,  1.0f } };
+        static const char* ids[10] = { "eq31", "eq63", "eq125", "eq250", "eq500", "eq1k", "eq2k", "eq4k", "eq8k", "eq16k" };
+        Values v;
+        for (int k = 0; k < 10; ++k) v.push_back ({ ids[k], t[i][k] });
+        v.push_back ({ "eqOn", 1.0f });
+        return v;
+    }
+
+    //==========================================================================
+    // 2 - Compresor, saturacion y EQ sencillo (Compresion, Saturacion, Graves, Agudos)
+    inline const juce::StringArray dynNames { "Limpio (neutro)", "Suave", "Master estandar", "Glue (pegado)",
+                                              "Fuerte", "Calido analogico" };
+    inline Values dyn (int i)
+    {
+        static const float t[6][4] = {
+            { 0.00f, 0.00f,  0.0f,  0.0f },
+            { 0.25f, 0.10f,  0.0f,  0.0f },
+            { 0.35f, 0.15f,  0.5f,  1.0f },
+            { 0.55f, 0.20f,  0.5f,  0.5f },
+            { 0.70f, 0.35f,  1.0f,  1.5f },
+            { 0.40f, 0.40f,  1.5f, -0.5f } };
+        return { { "comp", t[i][0] }, { "sat", t[i][1] }, { "low", t[i][2] }, { "high", t[i][3] } };
+    }
+
+    //==========================================================================
+    // 3 - EQ grafico estilo Pro-Q. Tipos: 0 campana, 1 shelf graves, 2 shelf agudos, 3 corte graves, 4 corte agudos
+    inline const juce::StringArray proNames { "Vacio (sin bandas)", "Limpieza basica", "Aire y claridad",
+                                              "Master completo", "Cuerpo (graves)" };
+    inline Values pro (int i)
+    {
+        struct B { float f, g, q; int t; };
+        static const std::vector<std::vector<B>> tables = {
+            {},
+            { { 30.0f, 0.0f, 0.71f, 3 }, { 250.0f, -1.5f, 1.0f, 0 }, { 10000.0f, 1.0f, 0.7f, 2 } },
+            { { 25.0f, 0.0f, 0.71f, 3 }, { 3000.0f, 1.0f, 0.8f, 0 }, { 12000.0f, 2.0f, 0.7f, 2 } },
+            { { 28.0f, 0.0f, 0.71f, 3 }, { 200.0f, -1.2f, 1.0f, 0 }, { 3500.0f, 0.8f, 1.2f, 0 }, { 11000.0f, 1.5f, 0.7f, 2 } },
+            { { 25.0f, 0.0f, 0.71f, 3 }, { 100.0f, 1.5f, 0.7f, 1 }, { 350.0f, -1.0f, 1.2f, 0 } } };
+
+        Values v;
+        const auto& bands = tables[(size_t) i];
+        for (int b = 0; b < 8; ++b)
+        {
+            const juce::String n = "pq" + juce::String (b + 1);
+            if (b < (int) bands.size())
+            {
+                const auto& x = bands[(size_t) b];
+                v.push_back ({ n + "on", 1.0f });
+                v.push_back ({ n + "f", x.f });
+                v.push_back ({ n + "g", x.g });
+                v.push_back ({ n + "q", x.q });
+                v.push_back ({ n + "t", (float) x.t });
+            }
+            else
+                v.push_back ({ n + "on", 0.0f });
+        }
+        return v;
+    }
+
+    //==========================================================================
+    // Presets completos (toda la cadena). El indice 0 es el preset por defecto al abrir el plugin.
+    inline const juce::StringArray fullNames { "Master por defecto", "Pop radio", "Hip-Hop / Trap", "EDM / Club",
+                                               "Rock", "Reggaeton", "Jazz / Acustico", "Suave (streaming)",
+                                               "Plano (todo apagado)" };
+    inline Values full (int i)
+    {
+        struct F { int api, dyn, pro; float input, width, loud, ceiling; int genre; };
+        static const F t[9] = {
+            { 1, 2, 3, 0.0f, 1.0f, 3.0f, -0.3f, 1 },
+            { 1, 2, 2, 0.0f, 1.1f, 4.0f, -0.3f, 1 },
+            { 4, 3, 4, 0.0f, 1.0f, 4.5f, -0.3f, 2 },
+            { 4, 4, 2, 0.0f, 1.2f, 6.0f, -0.3f, 3 },
+            { 2, 3, 1, 0.0f, 1.0f, 4.0f, -0.3f, 4 },
+            { 4, 3, 4, 0.0f, 1.0f, 5.0f, -0.3f, 5 },
+            { 2, 1, 1, 0.0f, 1.0f, 1.0f, -0.5f, 6 },
+            { 1, 1, 3, 0.0f, 1.0f, 1.5f, -1.0f, 1 },
+            { 0, 0, 0, 0.0f, 1.0f, 0.0f, -0.3f, 0 } };
+
+        const auto& f = t[i];
+        Values v = api (f.api);
+        append (v, dyn (f.dyn));
+        append (v, pro (f.pro));
+        v.push_back ({ "input",   f.input });
+        v.push_back ({ "width",   f.width });
+        v.push_back ({ "loud",    f.loud });
+        v.push_back ({ "ceiling", f.ceiling });
+        v.push_back ({ "genre",   (float) f.genre });
+        return v;
+    }
+}

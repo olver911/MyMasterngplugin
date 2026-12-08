@@ -501,7 +501,7 @@ void ProEqDisplay::paint (juce::Graphics& g)
     g.setFont (13.0f);
     g.drawText ("3 · EQ grafico (estilo Pro-Q)", 40, 3, 260, 18, juce::Justification::centredLeft);
 
-    juce::String info = "Doble clic: agregar o quitar  |  Rueda: Q  |  Clic derecho: tipo";
+    juce::String info = "Doble clic: agregar/quitar | Rueda: Q | Clic der.: tipo";
     if (selected >= 0 && getP (selected, 0) > 0.5f)
     {
         static const char* tn[5] = { "Campana", "Shelf graves", "Shelf agudos", "Corte graves", "Corte agudos" };
@@ -511,8 +511,8 @@ void ProEqDisplay::paint (juce::Graphics& g)
                + "  Q " + juce::String (getP (selected, 3), 2);
     }
     g.setColour (juce::Colours::grey);
-    g.setFont (12.0f);
-    g.drawText (info, 300, 3, getWidth() - 312, 18, juce::Justification::centredRight);
+    g.setFont (11.0f);
+    g.drawText (info, 230, 3, getWidth() - 230 - 176, 18, juce::Justification::centredRight);
 }
 
 //==============================================================================
@@ -527,26 +527,31 @@ NextLevelEditor::NextLevelEditor (NextLevelProcessor& p)
     laf.setColour (juce::Slider::textBoxOutlineColourId,      juce::Colours::transparentBlack);
     setLookAndFeel (&laf);
 
-    setSize (960, 810);
+    canvas.onPaint = [this] (juce::Graphics& g) { paintCanvas (g); };
+    addAndMakeVisible (canvas);
+    setResizable (true, true);
+    setResizeLimits (480, 405, 1440, 1215);
+    getConstrainer()->setFixedAspectRatio (960.0 / 810.0);
+    setSize (672, 567); // 70 % del tamano de diseno; se puede agrandar o achicar arrastrando la esquina
 
-    addAndMakeVisible (tonal);
-    addAndMakeVisible (proEq);
-    addAndMakeVisible (loudness);
+    canvas.addAndMakeVisible (tonal);
+    canvas.addAndMakeVisible (proEq);
+    canvas.addAndMakeVisible (loudness);
 
     genreLabel.setText ("Referencia:", juce::dontSendNotification);
-    addAndMakeVisible (genreLabel);
+    canvas.addAndMakeVisible (genreLabel);
     genreBox.addItemList (NextLevelProcessor::genres, 1);
-    addAndMakeVisible (genreBox);
+    canvas.addAndMakeVisible (genreBox);
     genreAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, "genre", genreBox);
 
     captureButton.onClick   = [this] { tonal.captureReference(); };
     resetButton.onClick     = [this] { tonal.resetAverage(); };
     resetLufsButton.onClick = [this] { proc.meter.resetRequested = true; };
-    addAndMakeVisible (captureButton);
-    addAndMakeVisible (resetButton);
-    addAndMakeVisible (resetLufsButton);
+    canvas.addAndMakeVisible (captureButton);
+    canvas.addAndMakeVisible (resetButton);
+    canvas.addAndMakeVisible (resetLufsButton);
 
-    addAndMakeVisible (eqToggle);
+    canvas.addAndMakeVisible (eqToggle);
     eqAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "eqOn", eqToggle);
 
     // 1 - Input y EQ estilo API 560
@@ -564,6 +569,22 @@ NextLevelEditor::NextLevelEditor (NextLevelProcessor& p)
     addControl (out[0], "width",   "Ancho",    juce::Slider::RotaryHorizontalVerticalDrag);
     addControl (out[1], "loud",    "Loudness", juce::Slider::LinearVertical);
     addControl (out[2], "ceiling", "Techo",    juce::Slider::LinearVertical);
+
+    // Presets: uno para toda la cadena y uno por seccion
+    presetLabel.setText ("Preset:", juce::dontSendNotification);
+    canvas.addAndMakeVisible (presetLabel);
+
+    auto setupBox = [this] (juce::ComboBox& box, const juce::StringArray& names, std::function<void (int)> onPick)
+    {
+        box.addItemList (names, 1);
+        box.setTextWhenNothingSelected ("Preset...");
+        box.onChange = [&box, onPick] { const int id = box.getSelectedId(); if (id > 0) onPick (id - 1); };
+        canvas.addAndMakeVisible (box);
+    };
+    setupBox (presetBox,    Presets::fullNames, [this] (int i) { Presets::apply (proc.apvts, Presets::full (i)); });
+    setupBox (apiPresetBox, Presets::apiNames,  [this] (int i) { Presets::apply (proc.apvts, Presets::api (i)); });
+    setupBox (dynPresetBox, Presets::dynNames,  [this] (int i) { Presets::apply (proc.apvts, Presets::dyn (i)); });
+    setupBox (proPresetBox, Presets::proNames,  [this] (int i) { Presets::apply (proc.apvts, Presets::pro (i)); });
 }
 
 void NextLevelEditor::addControl (Control& c, const juce::String& id, const juce::String& name,
@@ -573,12 +594,17 @@ void NextLevelEditor::addControl (Control& c, const juce::String& id, const juce
     c.slider.setTextBoxStyle (box, false, 62, 18);
     c.label.setText (name, juce::dontSendNotification);
     c.label.setJustificationType (juce::Justification::centred);
-    addAndMakeVisible (c.slider);
-    addAndMakeVisible (c.label);
+    canvas.addAndMakeVisible (c.slider);
+    canvas.addAndMakeVisible (c.label);
     c.att = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (proc.apvts, id, c.slider);
 }
 
 void NextLevelEditor::paint (juce::Graphics& g)
+{
+    g.fillAll (juce::Colour (0xff1b1f26));
+}
+
+void NextLevelEditor::paintCanvas (juce::Graphics& g)
 {
     g.fillAll (juce::Colour (0xff1b1f26));
 
@@ -588,8 +614,7 @@ void NextLevelEditor::paint (juce::Graphics& g)
 
     g.setColour (juce::Colours::grey);
     g.setFont (12.0f);
-    g.drawText ("Cadena: 1 EQ API  >  2 Compresor y saturador  >  3 EQ grafico  >  4 Salida  >  5 Balance tonal y medidores",
-                350, 10, 598, 30, juce::Justification::centredRight);
+    g.drawText ("EQ API > Comp/Sat > EQ grafico > Salida > Balance", 660, 10, 288, 30, juce::Justification::centredRight);
 
     for (auto* area : { &areaA, &areaB, &areaOut })
     {
@@ -605,7 +630,11 @@ void NextLevelEditor::paint (juce::Graphics& g)
 
 void NextLevelEditor::resized()
 {
-    auto r = getLocalBounds().reduced (12);
+    const float scale = (float) getWidth() / 960.0f;
+    canvas.setTransform (juce::AffineTransform::scale (scale));
+    canvas.setBounds (0, 0, 960, 810);
+
+    auto r = juce::Rectangle<int> (0, 0, 960, 810).reduced (12);
     r.removeFromTop (38);
 
     areaA = r.removeFromTop (140);  r.removeFromTop (8);
@@ -673,6 +702,13 @@ void NextLevelEditor::resized()
     resetButton.setBounds (tb.removeFromLeft (120));
     rowD.removeFromTop (2);
     tonal.setBounds (rowD);
+
+    // Presets
+    presetLabel.setBounds (350, 12, 62, 26);
+    presetBox.setBounds (414, 12, 230, 26);
+    apiPresetBox.setBounds (areaA.getRight() - 112 - 168, areaA.getY() + 2, 160, 20);
+    dynPresetBox.setBounds (areaB.getRight() - 172, areaB.getY() + 2, 160, 20);
+    proPresetBox.setBounds (proEq.getRight() - 172, proEq.getY() + 2, 160, 20);
 }
 
 juce::AudioProcessorEditor* NextLevelProcessor::createEditor()

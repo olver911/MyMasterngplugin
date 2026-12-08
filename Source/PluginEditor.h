@@ -91,6 +91,13 @@ private:
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ProEqDisplay)
 };
 
+// Lienzo de tamano fijo (960x810) que se escala para ajustarse a la ventana.
+struct Canvas : public juce::Component
+{
+    std::function<void (juce::Graphics&)> onPaint;
+    void paint (juce::Graphics& g) override { if (onPaint) onPaint (g); }
+};
+
 class NextLevelEditor : public juce::AudioProcessorEditor
 {
 public:
@@ -98,6 +105,7 @@ public:
     ~NextLevelEditor() override { setLookAndFeel (nullptr); }
     void resized() override;
     void paint (juce::Graphics& g) override;
+    void paintCanvas (juce::Graphics& g);
 
 private:
     struct Control
@@ -112,6 +120,9 @@ private:
 
     juce::LookAndFeel_V4 laf;
     NextLevelProcessor& proc;
+    Canvas canvas;
+    juce::Label presetLabel;
+    juce::ComboBox presetBox, apiPresetBox, dynPresetBox, proPresetBox;
     TonalDisplay tonal;
     ProEqDisplay proEq;
     LoudnessPanel loudness;

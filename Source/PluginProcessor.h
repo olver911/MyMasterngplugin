@@ -3,6 +3,7 @@
 #include <juce_dsp/juce_dsp.h>
 #include <array>
 #include <atomic>
+#include "Presets.h"
 
 // Medidor de sonoridad ITU-R BS.1770 (K-weighting): momentaneo (400 ms), corto plazo (3 s) e integrado con compuerta.
 struct LoudnessMeter
@@ -237,6 +238,9 @@ public:
         for (int b = 0; b < numPq; ++b)
             for (int k = 0; k < 5; ++k)
                 pqNames[(size_t) b][(size_t) k] = pqId (b, k);
+
+        // Preset de mastering por defecto (si el DAW trae un estado guardado, este lo reemplaza)
+        Presets::apply (apvts, Presets::full (0));
     }
 
     //==============================================================================

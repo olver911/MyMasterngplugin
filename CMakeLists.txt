@@ -23,7 +23,8 @@ target_sources(NextLevelEssential PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginProcessor.h
     Source/PluginEditor.cpp
-    Source/PluginEditor.h)
+    Source/PluginEditor.h
+    Source/Presets.h)
 
 target_compile_definitions(NextLevelEssential PUBLIC
     JUCE_WEB_BROWSER=0

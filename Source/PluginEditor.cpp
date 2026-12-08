@@ -1,0 +1,681 @@
+#include "PluginEditor.h"
+
+namespace
+{
+    // Curvas de referencia APROXIMADAS (nivel por banda de 1/3 de octava, en dB, relativo).
+    // Son puntos de partida hechos a ojo, no mediciones de canciones reales: ajusta con "Capturar referencia".
+    const float anchorDb[7][10] = {
+        //  31   63  125  250  500   1k   2k   4k   8k  16k
+        { -14,  -3,   0,  -3,  -6,  -9, -12, -15, -20, -30 }, // Pop
+        {  -8,   0,   0,  -4,  -8, -11, -14, -17, -22, -32 }, // Hip-Hop / Trap
+        {  -8,   0,   0,  -3,  -7, -10, -13, -15, -19, -27 }, // EDM
+        { -16,  -5,  -1,  -2,  -5,  -8, -10, -13, -18, -27 }, // Rock
+        { -10,   0,   0,  -5,  -9, -11, -13, -16, -21, -31 }, // Reggaeton
+        { -20,  -8,  -2,  -1,  -4,  -8, -11, -15, -21, -30 }, // Jazz / Acustico
+        { -24, -12,  -4,  -1,  -3,  -8, -12, -17, -24, -34 }  // Clasica
+    };
+
+    // Interpola entre anclas separadas una octava (31.5 Hz ... 16 kHz)
+    float interpAnchors (const float* v, float f)
+    {
+        const float x = juce::jlimit (0.0f, 9.0f, std::log2 (f / 31.5f));
+        const int i = juce::jmin (8, (int) x);
+        return v[i] + (v[i + 1] - v[i]) * (x - (float) i);
+    }
+
+    constexpr float toleranceDb = 3.0f;
+}
+
+//==============================================================================
+TonalDisplay::TonalDisplay (NextLevelProcessor& p) : proc (p)
+{
+    for (int b = 0; b < N; ++b)
+        centers[(size_t) b] = 31.25f * std::pow (2.0f, (float) b / 3.0f);
+
+    proc.fifo.reset();
+    startTimerHz (30);
+}
+
+void TonalDisplay::timerCallback()
+{
+    float tmp[2048];
+    int got;
+    while ((got = proc.pullSamples (tmp, 2048)) > 0)
+    {
+        for (int i = 0; i < got; ++i)
+        {
+            ring[(size_t) ringPos] = tmp[i];
+            ringPos = (ringPos + 1) & (fftSize - 1);
+            if (++newCount >= fftSize / 2)
+            {
+                newCount = 0;
+                analyse();
+            }
+        }
+    }
+    repaint();
+}
+
+void TonalDisplay::analyse()
+{
+    for (int i = 0; i < fftSize; ++i)
+        fftData[(size_t) i] = ring[(size_t) ((ringPos + i) & (fftSize - 1))];
+    std::fill (fftData.begin() + fftSize, fftData.end(), 0.0f);
+
+    window.multiplyWithWindowingTable (fftData.data(), (size_t) fftSize);
+    fft.performFrequencyOnlyForwardTransform (fftData.data());
+
+    double sr = proc.getSampleRate();
+    if (sr <= 0.0) sr = 44100.0;
+    const double binHz = sr / (double) fftSize;
+
+    std::array<double, N> bandPower {};
+    double total = 0.0;
+    for (int b = 0; b < N; ++b)
+    {
+        const double lo = centers[(size_t) b] / 1.12246;
+        const double hi = centers[(size_t) b] * 1.12246;
+        const int i0 = juce::jmax (1, (int) std::ceil (lo / binHz));
+        const int i1 = juce::jmin (fftSize / 2 - 1, (int) std::floor (hi / binHz));
+        double s = 0.0;
+        for (int i = i0; i <= i1; ++i)
+            s += (double) fftData[(size_t) i] * (double) fftData[(size_t) i];
+        bandPower[(size_t) b] = s;
+        total += s;
+    }
+
+    if (total < 1.0e-9) return; // silencio: mantiene la ultima curva
+
+    // Promedio lento (~3 s), como un medidor de balance tonal
+    const double hop = (double) (fftSize / 2) / sr;
+    const double alpha = std::exp (-hop / 3.0);
+    for (size_t b = 0; b < (size_t) N; ++b)
+        power[b] = firstFrame ? bandPower[b] : alpha * power[b] + (1.0 - alpha) * bandPower[b];
+
+    firstFrame = false;
+    haveData = true;
+
+    std::array<double, N> db {};
+    double mean = 0.0;
+    for (size_t b = 0; b < (size_t) N; ++b)
+    {
+        db[b] = 10.0 * std::log10 (juce::jmax (power[b], 1.0e-20));
+        mean += db[b];
+    }
+    mean /= (double) N;
+    for (size_t b = 0; b < (size_t) N; ++b)
+        curveDb[b] = (float) (db[b] - mean);
+}
+
+std::array<float, TonalDisplay::N> TonalDisplay::reference (int genre, bool& valid) const
+{
+    std::array<float, N> r {};
+    valid = false;
+
+    if (genre >= 1 && genre <= 7)
+    {
+        float mean = 0.0f;
+        for (size_t b = 0; b < (size_t) N; ++b)
+        {
+            r[b] = interpAnchors (anchorDb[genre - 1], centers[b]);
+            mean += r[b];
+        }
+        mean /= (float) N;
+        for (auto& v : r) v -= mean;
+        valid = true;
+    }
+    else if (genre == NextLevelProcessor::genres.size() - 1 && proc.hasCapture.load())
+    {
+        for (size_t b = 0; b < (size_t) N; ++b) r[b] = proc.captured[b].load();
+        valid = true;
+    }
+    return r;
+}
+
+void TonalDisplay::captureReference()
+{
+    if (! haveData) return;
+    proc.setCapturedCurve (curveDb);
+    if (auto* prm = proc.apvts.getParameter ("genre"))
+        prm->setValueNotifyingHost (prm->convertTo0to1 ((float) (NextLevelProcessor::genres.size() - 1)));
+}
+
+void TonalDisplay::paint (juce::Graphics& g)
+{
+    g.fillAll (juce::Colour (0xff12151a));
+
+    auto plot = getLocalBounds().toFloat().withTrimmedLeft (36.0f).withTrimmedBottom (20.0f)
+                                           .withTrimmedTop (22.0f).withTrimmedRight (12.0f);
+    const float fMin = 25.0f, fMax = 18000.0f, dbMin = -24.0f, dbMax = 12.0f;
+
+    auto xOf = [&] (float f) { return plot.getX() + plot.getWidth() * std::log2 (f / fMin) / std::log2 (fMax / fMin); };
+    auto yOf = [&] (float db)
+    {
+        db = juce::jlimit (dbMin, dbMax, db);
+        return plot.getBottom() - plot.getHeight() * (db - dbMin) / (dbMax - dbMin);
+    };
+    // Inclinacion de +3 dB/oct solo para dibujar (el audio normal queda casi plano)
+    auto tilt = [] (float f) { return 3.0f * std::log2 (f / 1000.0f); };
+
+    // Rejilla
+    g.setFont (11.0f);
+    for (float db = dbMin; db <= dbMax + 0.01f; db += 6.0f)
+    {
+        g.setColour (juce::Colours::white.withAlpha (0.07f));
+        g.drawHorizontalLine ((int) yOf (db), plot.getX(), plot.getRight());
+        g.setColour (juce::Colours::grey);
+        g.drawText (juce::String ((int) db), 0, (int) yOf (db) - 7, 32, 14, juce::Justification::centredRight);
+    }
+    const struct { float f; const char* t; } marks[] = { { 50, "50" }, { 100, "100" }, { 200, "200" }, { 500, "500" },
+                                                          { 1000, "1k" }, { 2000, "2k" }, { 5000, "5k" }, { 10000, "10k" } };
+    for (auto& m : marks)
+    {
+        g.setColour (juce::Colours::white.withAlpha (0.07f));
+        g.drawVerticalLine ((int) xOf (m.f), plot.getY(), plot.getBottom());
+        g.setColour (juce::Colours::grey);
+        g.drawText (m.t, (int) xOf (m.f) - 20, (int) plot.getBottom() + 4, 40, 14, juce::Justification::centred);
+    }
+
+    // Referencia
+    const int genre = (int) proc.apvts.getRawParameterValue ("genre")->load();
+    bool valid = false;
+    const auto ref = reference (genre, valid);
+
+    if (valid)
+    {
+        juce::Path band, line;
+        for (size_t b = 0; b < (size_t) N; ++b)
+        {
+            const float x = xOf (centers[b]);
+            const float y = yOf (ref[b] + tilt (centers[b]));
+            const float yu = yOf (ref[b] + tilt (centers[b]) + toleranceDb);
+            b == 0 ? band.startNewSubPath (x, yu) : band.lineTo (x, yu);
+            b == 0 ? line.startNewSubPath (x, y)  : line.lineTo (x, y);
+        }
+        for (int b = N - 1; b >= 0; --b)
+            band.lineTo (xOf (centers[(size_t) b]), yOf (ref[(size_t) b] + tilt (centers[(size_t) b]) - toleranceDb));
+        band.closeSubPath();
+
+        g.setColour (juce::Colour (0xff4aa3ff).withAlpha (0.18f));
+        g.fillPath (band);
+        g.setColour (juce::Colour (0xff4aa3ff).withAlpha (0.8f));
+        g.strokePath (line, juce::PathStrokeType (1.2f));
+    }
+
+    // Curva medida (verde dentro del rango, naranja fuera)
+    if (haveData)
+    {
+        auto pt = [&] (size_t i) { return juce::Point<float> (xOf (centers[i]), yOf (curveDb[i] + tilt (centers[i]))); };
+        for (size_t b = 0; b + 1 < (size_t) N; ++b)
+        {
+            const bool inside = ! valid || std::abs (curveDb[b + 1] - ref[b + 1]) <= toleranceDb;
+            g.setColour (! valid ? juce::Colour (0xffe5e7eb)
+                                 : inside ? juce::Colour (0xff4ade80) : juce::Colour (0xfffbbf24));
+            g.drawLine (juce::Line<float> (pt (b), pt (b + 1)), 2.5f);
+        }
+    }
+    else
+    {
+        g.setColour (juce::Colours::grey);
+        g.setFont (14.0f);
+        g.drawText ("Reproduce audio para ver la curva del master", plot.toNearestInt(), juce::Justification::centred);
+    }
+
+    // Titulo
+    g.setColour (juce::Colours::white.withAlpha (0.85f));
+    g.setFont (13.0f);
+    juce::String title = "5 \u00b7 Balance tonal  |  Referencia: " + NextLevelProcessor::genres[genre];
+    if (genre == NextLevelProcessor::genres.size() - 1 && ! valid) title += " (aun sin captura)";
+    g.drawText (title, 40, 2, getWidth() - 50, 18, juce::Justification::centredLeft);
+}
+
+//==============================================================================
+void LoudnessPanel::paint (juce::Graphics& g)
+{
+    g.fillAll (juce::Colour (0xff12151a));
+    auto b = getLocalBounds().reduced (8);
+    b.removeFromBottom (34); // espacio para el boton de reinicio
+    auto bars = b.removeFromRight (70);
+
+    auto fmt = [] (float v) { return v <= -99.0f ? juce::String ("-inf") : juce::String (v, 1); };
+
+    g.setColour (juce::Colours::white.withAlpha (0.85f));
+    g.setFont (13.0f);
+    g.drawText ("Medidores: LUFS y dB", b.removeFromTop (18), juce::Justification::centredLeft);
+
+    auto row = [&] (const char* name, float v, juce::Colour c, const char* unit)
+    {
+        auto r = b.removeFromTop (34);
+        g.setColour (juce::Colours::grey);
+        g.setFont (12.0f);
+        g.drawText (name, r.removeFromLeft (84), juce::Justification::centredLeft);
+        g.drawText (unit, r.removeFromRight (36), juce::Justification::centredLeft);
+        g.setColour (c);
+        g.setFont (24.0f);
+        g.drawText (fmt (v), r, juce::Justification::centredRight);
+    };
+
+    const float i = proc.meter.integrated.load();
+    row ("Momentaneo", proc.meter.momentary.load(), juce::Colour (0xffe5e7eb), "LUFS");
+    row ("Corto (3 s)", proc.meter.shortTerm.load(), juce::Colour (0xffe5e7eb), "LUFS");
+    row ("Integrado", i, std::abs (i + 14.0f) <= 1.0f ? juce::Colour (0xff4ade80) : juce::Colour (0xffe5e7eb), "LUFS");
+    row ("Pico", proc.meter.peakDb.load(), juce::Colour (0xffe5e7eb), "dBFS");
+
+    // Barras de nivel L/R (-60 a 0 dB)
+    auto barArea = bars.withTrimmedTop (4).withTrimmedBottom (16).toFloat();
+    auto yOf = [&] (float db) { return barArea.getBottom() - barArea.getHeight() * juce::jlimit (0.0f, 1.0f, (db + 60.0f) / 60.0f); };
+
+    g.setFont (10.0f);
+    for (int d = 0; d >= -60; d -= 12)
+    {
+        g.setColour (juce::Colours::grey);
+        g.drawText (juce::String (d), (int) barArea.getX(), (int) yOf ((float) d) - 6, 22, 12, juce::Justification::centredRight);
+    }
+
+    auto drawBar = [&] (float x, float db, const char* name)
+    {
+        juce::Rectangle<float> r (x, barArea.getY(), 18.0f, barArea.getHeight());
+        g.setColour (juce::Colour (0xff2b3340));
+        g.fillRoundedRectangle (r, 2.0f);
+        g.setColour (db > -1.0f ? juce::Colour (0xffef4444) : db > -9.0f ? juce::Colour (0xfffbbf24) : juce::Colour (0xff4ade80));
+        g.fillRoundedRectangle (r.withTop (yOf (db)), 2.0f);
+        g.setColour (juce::Colours::grey);
+        g.drawText (name, (int) x - 2, (int) barArea.getBottom() + 2, 22, 12, juce::Justification::centred);
+    };
+    drawBar (barArea.getX() + 26.0f, proc.meter.levelL.load(), "L");
+    drawBar (barArea.getX() + 48.0f, proc.meter.levelR.load(), "R");
+}
+
+//==============================================================================
+ProEqDisplay::ProEqDisplay (NextLevelProcessor& p, TonalDisplay& spectrum) : proc (p), spec (spectrum)
+{
+    startTimerHz (30);
+}
+
+juce::Rectangle<float> ProEqDisplay::plot() const
+{
+    return getLocalBounds().toFloat().withTrimmedLeft (36.0f).withTrimmedBottom (20.0f)
+                                     .withTrimmedTop (24.0f).withTrimmedRight (12.0f);
+}
+
+float ProEqDisplay::freqToX (float f) const { auto p = plot(); return p.getX() + p.getWidth() * std::log10 (f / 20.0f) / 3.0f; }
+float ProEqDisplay::xToFreq (float x) const { auto p = plot(); return 20.0f * std::pow (1000.0f, (x - p.getX()) / p.getWidth()); }
+float ProEqDisplay::dbToY (float d) const   { auto p = plot(); return p.getBottom() - p.getHeight() * (d + 18.0f) / 36.0f; }
+float ProEqDisplay::yToDb (float y) const   { auto p = plot(); return -18.0f + 36.0f * (p.getBottom() - y) / p.getHeight(); }
+
+float ProEqDisplay::getP (int band, int kind) const
+{
+    return proc.apvts.getRawParameterValue (NextLevelProcessor::pqId (band, kind))->load();
+}
+
+void ProEqDisplay::setP (int band, int kind, float v)
+{
+    if (auto* prm = proc.apvts.getParameter (NextLevelProcessor::pqId (band, kind)))
+        prm->setValueNotifyingHost (prm->convertTo0to1 (v));
+}
+
+juce::Point<float> ProEqDisplay::nodePos (int band) const
+{
+    const int type = (int) getP (band, 4);
+    const float gain = type >= 3 ? 0.0f : getP (band, 2); // los cortes viven en la linea de 0 dB
+    return { freqToX (getP (band, 1)), dbToY (gain) };
+}
+
+int ProEqDisplay::hitTest (juce::Point<float> pos) const
+{
+    int best = -1;
+    float bestD = 12.0f;
+    for (int b = 0; b < nb; ++b)
+    {
+        if (getP (b, 0) < 0.5f) continue;
+        const float d = nodePos (b).getDistanceFrom (pos);
+        if (d <= bestD) { bestD = d; best = b; }
+    }
+    return best;
+}
+
+void ProEqDisplay::endGestures()
+{
+    if (dragging < 0) return;
+    for (int k : { 1, 2 })
+        if (auto* prm = proc.apvts.getParameter (NextLevelProcessor::pqId (dragging, k)))
+            prm->endChangeGesture();
+    dragging = -1;
+}
+
+void ProEqDisplay::mouseDown (const juce::MouseEvent& e)
+{
+    const int hit = hitTest (e.position);
+    selected = hit;
+
+    if (hit < 0) return;
+
+    if (e.mods.isPopupMenu())
+    {
+        juce::PopupMenu m;
+        const int cur = (int) getP (hit, 4);
+        const char* names[5] = { "Campana", "Shelf de graves", "Shelf de agudos", "Corte de graves", "Corte de agudos" };
+        for (int i = 0; i < 5; ++i) m.addItem (i + 1, names[i], true, i == cur);
+        juce::Component::SafePointer<ProEqDisplay> safe (this);
+        m.showMenuAsync (juce::PopupMenu::Options(), [safe, hit] (int r)
+        {
+            if (safe != nullptr && r > 0) safe->setP (hit, 4, (float) (r - 1));
+        });
+        return;
+    }
+
+    dragging = hit;
+    for (int k : { 1, 2 })
+        if (auto* prm = proc.apvts.getParameter (NextLevelProcessor::pqId (dragging, k)))
+            prm->beginChangeGesture();
+}
+
+void ProEqDisplay::mouseDrag (const juce::MouseEvent& e)
+{
+    if (dragging < 0) return;
+    setP (dragging, 1, juce::jlimit (20.0f, 20000.0f, xToFreq (e.position.x)));
+    if ((int) getP (dragging, 4) < 3)
+        setP (dragging, 2, juce::jlimit (-18.0f, 18.0f, yToDb (e.position.y)));
+}
+
+void ProEqDisplay::mouseUp (const juce::MouseEvent&) { endGestures(); }
+
+void ProEqDisplay::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    endGestures();
+    const int hit = hitTest (e.position);
+    if (hit >= 0)
+    {
+        setP (hit, 0, 0.0f); // quitar banda
+        selected = -1;
+        return;
+    }
+
+    for (int b = 0; b < nb; ++b) // agregar en la primera banda libre
+    {
+        if (getP (b, 0) > 0.5f) continue;
+        setP (b, 4, 0.0f);
+        setP (b, 3, 1.0f);
+        setP (b, 1, juce::jlimit (20.0f, 20000.0f, xToFreq (e.position.x)));
+        setP (b, 2, juce::jlimit (-18.0f, 18.0f, yToDb (e.position.y)));
+        setP (b, 0, 1.0f);
+        selected = b;
+        return;
+    }
+}
+
+void ProEqDisplay::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
+{
+    int b = hitTest (e.position);
+    if (b < 0) b = selected;
+    if (b < 0 || getP (b, 0) < 0.5f) return;
+    selected = b;
+    setP (b, 3, juce::jlimit (0.1f, 18.0f, getP (b, 3) * std::exp (w.deltaY * 0.8f)));
+}
+
+void ProEqDisplay::paint (juce::Graphics& g)
+{
+    g.fillAll (juce::Colour (0xff101216));
+    const auto pl = plot();
+    const double sr = proc.getSampleRate() > 0.0 ? proc.getSampleRate() : 44100.0;
+
+    // Rejilla
+    g.setFont (11.0f);
+    for (float d = -18.0f; d <= 18.01f; d += 6.0f)
+    {
+        g.setColour (juce::Colours::white.withAlpha (d == 0.0f ? 0.18f : 0.07f));
+        g.drawHorizontalLine ((int) dbToY (d), pl.getX(), pl.getRight());
+        g.setColour (juce::Colours::grey);
+        g.drawText ((d > 0 ? "+" : "") + juce::String ((int) d), 0, (int) dbToY (d) - 7, 32, 14, juce::Justification::centredRight);
+    }
+    const struct { float f; const char* t; } marks[] = { { 20, "20" }, { 50, "50" }, { 100, "100" }, { 200, "200" }, { 500, "500" },
+                                                          { 1000, "1k" }, { 2000, "2k" }, { 5000, "5k" }, { 10000, "10k" }, { 20000, "20k" } };
+    for (auto& m : marks)
+    {
+        g.setColour (juce::Colours::white.withAlpha (0.07f));
+        g.drawVerticalLine ((int) freqToX (m.f), pl.getY(), pl.getBottom());
+        g.setColour (juce::Colours::grey);
+        g.drawText (m.t, (int) freqToX (m.f) - 20, (int) pl.getBottom() + 4, 40, 14, juce::Justification::centred);
+    }
+
+    // Espectro relativo (misma medicion del balance tonal, en bandas de 1/3 de octava)
+    if (spec.hasSpectrum())
+    {
+        juce::Path sp;
+        const auto& cv = spec.curve();
+        const auto& ce = spec.bandCenters();
+        sp.startNewSubPath (freqToX (ce[0]), pl.getBottom());
+        for (size_t b = 0; b < cv.size(); ++b)
+        {
+            const float v = cv[b] + 3.0f * std::log2 (ce[b] / 1000.0f) - 9.0f;
+            sp.lineTo (freqToX (ce[b]), dbToY (juce::jlimit (-18.0f, 18.0f, v)));
+        }
+        sp.lineTo (freqToX (ce[cv.size() - 1]), pl.getBottom());
+        sp.closeSubPath();
+        g.setColour (juce::Colours::white.withAlpha (0.07f));
+        g.fillPath (sp);
+    }
+
+    // Curva de respuesta del EQ (suma de las bandas activas)
+    std::vector<juce::dsp::IIR::Coefficients<float>::Ptr> coeffs;
+    for (int b = 0; b < nb; ++b)
+        if (getP (b, 0) > 0.5f)
+            coeffs.push_back (NextLevelProcessor::makePqCoeffs ((int) getP (b, 4), sr, getP (b, 1), getP (b, 2), getP (b, 3)));
+
+    juce::Path curve;
+    for (float x = pl.getX(); x <= pl.getRight(); x += 2.0f)
+    {
+        const double f = (double) xToFreq (x);
+        double db = 0.0;
+        for (auto& c : coeffs)
+            db += 20.0 * std::log10 (juce::jmax (1.0e-6, c->getMagnitudeForFrequency (f, sr)));
+        const float y = dbToY (juce::jlimit (-18.0f, 18.0f, (float) db));
+        x == pl.getX() ? curve.startNewSubPath (x, y) : curve.lineTo (x, y);
+    }
+    juce::Path fill (curve);
+    fill.lineTo (pl.getRight(), dbToY (0.0f));
+    fill.lineTo (pl.getX(), dbToY (0.0f));
+    fill.closeSubPath();
+    g.setColour (juce::Colour (0xff22d3ee).withAlpha (0.14f));
+    g.fillPath (fill);
+    g.setColour (juce::Colour (0xff22d3ee));
+    g.strokePath (curve, juce::PathStrokeType (2.0f));
+
+    // Nodos
+    static const juce::uint32 cols[8] = { 0xffff6b6b, 0xfffbbf24, 0xff4ade80, 0xff22d3ee,
+                                          0xff60a5fa, 0xffa78bfa, 0xfff472b6, 0xfffb923c };
+    for (int b = 0; b < nb; ++b)
+    {
+        if (getP (b, 0) < 0.5f) continue;
+        const auto pos = nodePos (b);
+        const float r = b == selected ? 9.0f : 7.0f;
+        g.setColour (juce::Colour (cols[b]));
+        g.fillEllipse (pos.x - r, pos.y - r, 2 * r, 2 * r);
+        g.setColour (juce::Colour (0xff101216));
+        g.setFont (11.0f);
+        g.drawText (juce::String (b + 1), (int) pos.x - 8, (int) pos.y - 7, 16, 14, juce::Justification::centred);
+    }
+
+    // Titulo y ayuda
+    g.setColour (juce::Colours::white.withAlpha (0.85f));
+    g.setFont (13.0f);
+    g.drawText ("3 · EQ grafico (estilo Pro-Q)", 40, 3, 260, 18, juce::Justification::centredLeft);
+
+    juce::String info = "Doble clic: agregar o quitar  |  Rueda: Q  |  Clic derecho: tipo";
+    if (selected >= 0 && getP (selected, 0) > 0.5f)
+    {
+        static const char* tn[5] = { "Campana", "Shelf graves", "Shelf agudos", "Corte graves", "Corte agudos" };
+        info = "Banda " + juce::String (selected + 1) + "  " + tn[(int) getP (selected, 4)]
+               + "  " + juce::String ((int) std::round (getP (selected, 1))) + " Hz"
+               + "  " + juce::String (getP (selected, 2), 1) + " dB"
+               + "  Q " + juce::String (getP (selected, 3), 2);
+    }
+    g.setColour (juce::Colours::grey);
+    g.setFont (12.0f);
+    g.drawText (info, 300, 3, getWidth() - 312, 18, juce::Justification::centredRight);
+}
+
+//==============================================================================
+NextLevelEditor::NextLevelEditor (NextLevelProcessor& p)
+    : AudioProcessorEditor (&p), proc (p), tonal (p), proEq (p, tonal), loudness (p)
+{
+    laf.setColour (juce::Slider::rotarySliderFillColourId,    juce::Colour (0xff22d3ee));
+    laf.setColour (juce::Slider::rotarySliderOutlineColourId, juce::Colour (0xff3a4352));
+    laf.setColour (juce::Slider::thumbColourId,               juce::Colour (0xffe5e7eb));
+    laf.setColour (juce::Slider::trackColourId,               juce::Colour (0xff22d3ee));
+    laf.setColour (juce::Slider::backgroundColourId,          juce::Colour (0xff3a4352));
+    laf.setColour (juce::Slider::textBoxOutlineColourId,      juce::Colours::transparentBlack);
+    setLookAndFeel (&laf);
+
+    setSize (960, 810);
+
+    addAndMakeVisible (tonal);
+    addAndMakeVisible (proEq);
+    addAndMakeVisible (loudness);
+
+    genreLabel.setText ("Referencia:", juce::dontSendNotification);
+    addAndMakeVisible (genreLabel);
+    genreBox.addItemList (NextLevelProcessor::genres, 1);
+    addAndMakeVisible (genreBox);
+    genreAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, "genre", genreBox);
+
+    captureButton.onClick   = [this] { tonal.captureReference(); };
+    resetButton.onClick     = [this] { tonal.resetAverage(); };
+    resetLufsButton.onClick = [this] { proc.meter.resetRequested = true; };
+    addAndMakeVisible (captureButton);
+    addAndMakeVisible (resetButton);
+    addAndMakeVisible (resetLufsButton);
+
+    addAndMakeVisible (eqToggle);
+    eqAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "eqOn", eqToggle);
+
+    // 1 - Input y EQ estilo API 560
+    addControl (inputCtl, "input", "Input", juce::Slider::LinearVertical);
+    for (size_t i = 0; i < eqBands.size(); ++i)
+        addControl (eqBands[i], NextLevelProcessor::eqIds[i], NextLevelProcessor::eqLabels[i], juce::Slider::LinearVertical);
+
+    // 2 - Compresor, saturacion y EQ sencillo
+    static const char* dynIds[4]   = { "comp", "sat", "low", "high" };
+    static const char* dynNames[4] = { "Compresion", "Saturacion", "Graves", "Agudos" };
+    for (size_t i = 0; i < dyn.size(); ++i)
+        addControl (dyn[i], dynIds[i], dynNames[i], juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::TextBoxRight);
+
+    // 4 - Salida
+    addControl (out[0], "width",   "Ancho",    juce::Slider::RotaryHorizontalVerticalDrag);
+    addControl (out[1], "loud",    "Loudness", juce::Slider::LinearVertical);
+    addControl (out[2], "ceiling", "Techo",    juce::Slider::LinearVertical);
+}
+
+void NextLevelEditor::addControl (Control& c, const juce::String& id, const juce::String& name,
+                                  juce::Slider::SliderStyle style, juce::Slider::TextEntryBoxPosition box)
+{
+    c.slider.setSliderStyle (style);
+    c.slider.setTextBoxStyle (box, false, 62, 18);
+    c.label.setText (name, juce::dontSendNotification);
+    c.label.setJustificationType (juce::Justification::centred);
+    addAndMakeVisible (c.slider);
+    addAndMakeVisible (c.label);
+    c.att = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (proc.apvts, id, c.slider);
+}
+
+void NextLevelEditor::paint (juce::Graphics& g)
+{
+    g.fillAll (juce::Colour (0xff1b1f26));
+
+    g.setColour (juce::Colour (0xff22d3ee));
+    g.setFont (juce::Font (juce::FontOptions (22.0f, juce::Font::bold)));
+    g.drawText ("NEXT LEVEL ESSENTIAL", 12, 10, 330, 30, juce::Justification::centredLeft);
+
+    g.setColour (juce::Colours::grey);
+    g.setFont (12.0f);
+    g.drawText ("Cadena: 1 EQ API  >  2 Compresor y saturador  >  3 EQ grafico  >  4 Salida  >  5 Balance tonal y medidores",
+                350, 10, 598, 30, juce::Justification::centredRight);
+
+    for (auto* area : { &areaA, &areaB, &areaOut })
+    {
+        g.setColour (juce::Colour (0xff222831));
+        g.fillRoundedRectangle (area->toFloat(), 8.0f);
+    }
+    g.setColour (juce::Colours::white.withAlpha (0.85f));
+    g.setFont (13.0f);
+    g.drawText ("1 · EQ estilo API 560 (+/-12 dB)", areaA.getX() + 12, areaA.getY() + 3, 360, 18, juce::Justification::centredLeft);
+    g.drawText ("2 · Compresor, saturacion y EQ sencillo", areaB.getX() + 12, areaB.getY() + 3, 360, 18, juce::Justification::centredLeft);
+    g.drawText ("4 · Salida", areaOut.getX() + 12, areaOut.getY() + 3, 200, 18, juce::Justification::centredLeft);
+}
+
+void NextLevelEditor::resized()
+{
+    auto r = getLocalBounds().reduced (12);
+    r.removeFromTop (38);
+
+    areaA = r.removeFromTop (140);  r.removeFromTop (8);
+    areaB = r.removeFromTop (120);  r.removeFromTop (8);
+    auto rowC = r.removeFromTop (250);  r.removeFromTop (8);
+    auto rowD = r;
+
+    // 1 - Input + EQ API
+    eqToggle.setBounds (areaA.getRight() - 112, areaA.getY() + 2, 104, 20);
+    {
+        auto e = areaA.reduced (10);
+        e.removeFromTop (20);
+        const int w = e.getWidth() / 11;
+        auto place = [&] (Control& c)
+        {
+            auto cell = e.removeFromLeft (w);
+            c.label.setBounds (cell.removeFromTop (16));
+            c.slider.setBounds (cell);
+        };
+        place (inputCtl);
+        for (auto& c : eqBands) place (c);
+    }
+
+    // 2 - Compresor, saturacion, graves, agudos
+    {
+        auto e = areaB.reduced (10);
+        e.removeFromTop (20);
+        const int w = e.getWidth() / 4;
+        for (auto& c : dyn)
+        {
+            auto cell = e.removeFromLeft (w);
+            c.label.setBounds (cell.removeFromTop (16));
+            c.slider.setBounds (cell);
+        }
+    }
+
+    // 3 - EQ grafico + 4 - Salida
+    proEq.setBounds (rowC.removeFromLeft (700));
+    rowC.removeFromLeft (8);
+    areaOut = rowC;
+    {
+        auto e = areaOut.reduced (8);
+        e.removeFromTop (20);
+        const int w = e.getWidth() / 3;
+        for (auto& c : out)
+        {
+            auto cell = e.removeFromLeft (w);
+            c.label.setBounds (cell.removeFromTop (16));
+            c.slider.setBounds (cell);
+        }
+    }
+
+    // 5 - Balance tonal + medidores LUFS/dB (al final de la cadena)
+    auto lufs = rowD.removeFromRight (338);
+    rowD.removeFromRight (8);
+    loudness.setBounds (lufs);
+    resetLufsButton.setBounds (lufs.removeFromBottom (30).reduced (8, 2));
+
+    auto tb = rowD.removeFromTop (28);
+    genreLabel.setBounds (tb.removeFromLeft (80));
+    genreBox.setBounds (tb.removeFromLeft (150));
+    tb.removeFromLeft (8);
+    captureButton.setBounds (tb.removeFromLeft (150));
+    tb.removeFromLeft (6);
+    resetButton.setBounds (tb.removeFromLeft (120));
+    rowD.removeFromTop (2);
+    tonal.setBounds (rowD);
+}
+
+juce::AudioProcessorEditor* NextLevelProcessor::createEditor()
+{
+    return new NextLevelEditor (*this);
+}

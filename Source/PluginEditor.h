@@ -1,0 +1,134 @@
+#pragma once
+
+#include "PluginProcessor.h"
+
+// Display de balance tonal: curva promediada del master (1/3 de octava)
+// comparada contra una curva de referencia segun el genero.
+class TonalDisplay : public juce::Component, private juce::Timer
+{
+public:
+    explicit TonalDisplay (NextLevelProcessor& p);
+    ~TonalDisplay() override { stopTimer(); }
+
+    void paint (juce::Graphics&) override;
+    void captureReference();
+    void resetAverage() { firstFrame = true; haveData = false; }
+
+    static constexpr int N = NextLevelProcessor::numBands;
+    const std::array<float, N>& curve() const { return curveDb; }
+    const std::array<float, N>& bandCenters() const { return centers; }
+    bool hasSpectrum() const { return haveData; }
+
+private:
+    static constexpr int fftOrder = 14;
+    static constexpr int fftSize = 1 << fftOrder;
+
+    void timerCallback() override;
+    void analyse();
+    std::array<float, N> reference (int genre, bool& valid) const;
+
+    NextLevelProcessor& proc;
+    juce::dsp::FFT fft { fftOrder };
+    juce::dsp::WindowingFunction<float> window { (size_t) fftSize, juce::dsp::WindowingFunction<float>::hann };
+    std::array<float, fftSize> ring {};
+    std::vector<float> fftData = std::vector<float> (2 * fftSize, 0.0f);
+    int ringPos = 0, newCount = 0;
+    std::array<double, N> power {};
+    std::array<float, N> curveDb {};   // curva normalizada (promedio 0 dB)
+    std::array<float, N> centers {};
+    bool firstFrame = true, haveData = false;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TonalDisplay)
+};
+
+// Medidores: LUFS (momentaneo, corto plazo, integrado), pico y niveles L/R en dB.
+class LoudnessPanel : public juce::Component, private juce::Timer
+{
+public:
+    explicit LoudnessPanel (NextLevelProcessor& p) : proc (p) { startTimerHz (20); }
+    ~LoudnessPanel() override { stopTimer(); }
+    void paint (juce::Graphics&) override;
+
+private:
+    void timerCallback() override { repaint(); }
+    NextLevelProcessor& proc;
+};
+
+// EQ grafico estilo Pro-Q: nodos arrastrables sobre la curva de respuesta.
+// Arrastrar = frecuencia y ganancia | rueda = Q | doble clic = agregar/quitar banda | clic derecho = tipo.
+class ProEqDisplay : public juce::Component, private juce::Timer
+{
+public:
+    ProEqDisplay (NextLevelProcessor& p, TonalDisplay& spectrum);
+    ~ProEqDisplay() override { stopTimer(); }
+
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+
+private:
+    static constexpr int nb = NextLevelProcessor::numPq;
+
+    void timerCallback() override { repaint(); }
+    juce::Rectangle<float> plot() const;
+    float freqToX (float f) const;
+    float xToFreq (float x) const;
+    float dbToY (float d) const;
+    float yToDb (float y) const;
+    float getP (int band, int kind) const;
+    void setP (int band, int kind, float v);
+    juce::Point<float> nodePos (int band) const;
+    int hitTest (juce::Point<float> pos) const;
+    void endGestures();
+
+    NextLevelProcessor& proc;
+    TonalDisplay& spec;
+    int selected = -1, dragging = -1;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ProEqDisplay)
+};
+
+class NextLevelEditor : public juce::AudioProcessorEditor
+{
+public:
+    explicit NextLevelEditor (NextLevelProcessor& p);
+    ~NextLevelEditor() override { setLookAndFeel (nullptr); }
+    void resized() override;
+    void paint (juce::Graphics& g) override;
+
+private:
+    struct Control
+    {
+        juce::Slider slider;
+        juce::Label label;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> att;
+    };
+
+    void addControl (Control& c, const juce::String& id, const juce::String& name,
+                     juce::Slider::SliderStyle style, juce::Slider::TextEntryBoxPosition box = juce::Slider::TextBoxBelow);
+
+    juce::LookAndFeel_V4 laf;
+    NextLevelProcessor& proc;
+    TonalDisplay tonal;
+    ProEqDisplay proEq;
+    LoudnessPanel loudness;
+
+    juce::Label genreLabel;
+    juce::ComboBox genreBox;
+    juce::TextButton captureButton { "Capturar referencia" }, resetButton { "Reiniciar curva" },
+                     resetLufsButton { "Reiniciar integrado" };
+    juce::ToggleButton eqToggle { "EQ activo" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> genreAtt;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> eqAtt;
+
+    Control inputCtl;                // 1 - antes del EQ API
+    std::array<Control, 10> eqBands; // 1 - EQ estilo API 560
+    std::array<Control, 4> dyn;      // 2 - compresor, saturacion, graves, agudos
+    std::array<Control, 3> out;      // 4 - ancho, loudness, techo
+    juce::Rectangle<int> areaA, areaB, areaOut;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (NextLevelEditor)
+};

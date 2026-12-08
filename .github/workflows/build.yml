@@ -1,0 +1,23 @@
+name: Compilar VST3 (Windows)
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configurar
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Compilar
+        run: cmake --build build --config Release
+
+      - name: Guardar el .vst3
+        uses: actions/upload-artifact@v4
+        with:
+          name: NextLevelEssential-VST3-Windows
+          path: build/NextLevelEssential_artefacts/Release/VST3/

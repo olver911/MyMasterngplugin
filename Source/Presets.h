@@ -92,22 +92,33 @@ namespace Presets
 
     //==========================================================================
     // Presets completos (toda la cadena). El indice 0 es el preset por defecto al abrir el plugin.
-    inline const juce::StringArray fullNames { "Master por defecto", "Pop radio", "Hip-Hop / Trap", "EDM / Club",
+    // Los "Estilo ..." son aproximaciones por estilo (no estan medidos de las canciones reales).
+    // Indices de la curva de referencia (parametro "genre"): 0 sin referencia, 1 Pop, 2 Hip-Hop, 3 EDM, 4 Rock,
+    // 5 Reggaeton, 6 Jazz, 7 Clasica, 8 Feid, 9 Bad Bunny, 10 Daddy Yankee, 11 Rauw Alejandro, 12 Blessd, 13 Capturada.
+    inline const juce::StringArray fullNames { "Master por defecto", "Estilo Feid (aprox.)", "Estilo Bad Bunny (aprox.)",
+                                               "Estilo Daddy Yankee (aprox.)", "Estilo Rauw Alejandro (aprox.)",
+                                               "Estilo Blessd (aprox.)", "Pop radio", "Hip-Hop / Trap", "EDM / Club",
                                                "Rock", "Reggaeton", "Jazz / Acustico", "Suave (streaming)",
                                                "Plano (todo apagado)" };
     inline Values full (int i)
     {
-        struct F { int api, dyn, pro; float input, width, loud, ceiling; int genre; };
-        static const F t[9] = {
-            { 1, 2, 3, 0.0f, 1.0f, 3.0f, -0.3f, 1 },
-            { 1, 2, 2, 0.0f, 1.1f, 4.0f, -0.3f, 1 },
-            { 4, 3, 4, 0.0f, 1.0f, 4.5f, -0.3f, 2 },
-            { 4, 4, 2, 0.0f, 1.2f, 6.0f, -0.3f, 3 },
-            { 2, 3, 1, 0.0f, 1.0f, 4.0f, -0.3f, 4 },
-            { 4, 3, 4, 0.0f, 1.0f, 5.0f, -0.3f, 5 },
-            { 2, 1, 1, 0.0f, 1.0f, 1.0f, -0.5f, 6 },
-            { 1, 1, 3, 0.0f, 1.0f, 1.5f, -1.0f, 1 },
-            { 0, 0, 0, 0.0f, 1.0f, 0.0f, -0.3f, 0 } };
+        struct F { int api, dyn, pro; float input, width, loud, ceiling; int genre; float target; int autoOn; };
+        static const F t[14] = {
+            // api dyn pro  input width  loud  techo  genre objetivo auto
+            { 1, 2, 3, 0.0f, 1.00f, 3.0f, -0.3f,  1,  -9.0f, 1 }, // Master por defecto
+            { 3, 3, 2, 0.0f, 1.10f, 3.0f, -0.3f,  8,  -9.0f, 1 }, // Feid
+            { 4, 3, 4, 0.0f, 1.00f, 3.0f, -0.3f,  9,  -8.0f, 1 }, // Bad Bunny
+            { 4, 4, 1, 0.0f, 1.00f, 3.0f, -0.3f, 10,  -7.5f, 1 }, // Daddy Yankee
+            { 3, 2, 3, 0.0f, 1.25f, 3.0f, -0.3f, 11,  -9.0f, 1 }, // Rauw Alejandro
+            { 1, 3, 2, 0.0f, 1.10f, 3.0f, -0.3f, 12,  -8.5f, 1 }, // Blessd
+            { 1, 2, 2, 0.0f, 1.10f, 4.0f, -0.3f,  1,  -9.0f, 1 }, // Pop radio
+            { 4, 3, 4, 0.0f, 1.00f, 4.5f, -0.3f,  2,  -8.0f, 1 }, // Hip-Hop / Trap
+            { 4, 4, 2, 0.0f, 1.20f, 6.0f, -0.3f,  3,  -7.0f, 1 }, // EDM / Club
+            { 2, 3, 1, 0.0f, 1.00f, 4.0f, -0.3f,  4,  -9.0f, 1 }, // Rock
+            { 4, 3, 4, 0.0f, 1.00f, 5.0f, -0.3f,  5,  -8.0f, 1 }, // Reggaeton
+            { 2, 1, 1, 0.0f, 1.00f, 1.0f, -0.5f,  6, -13.0f, 1 }, // Jazz / Acustico
+            { 1, 1, 3, 0.0f, 1.00f, 1.5f, -1.0f,  1, -14.0f, 1 }, // Suave (streaming)
+            { 0, 0, 0, 0.0f, 1.00f, 0.0f, -0.3f,  0,  -9.0f, 0 } }; // Plano
 
         const auto& f = t[i];
         Values v = api (f.api);
@@ -118,6 +129,8 @@ namespace Presets
         v.push_back ({ "loud",    f.loud });
         v.push_back ({ "ceiling", f.ceiling });
         v.push_back ({ "genre",   (float) f.genre });
+        v.push_back ({ "auto",    (float) f.autoOn });
+        v.push_back ({ "target",  f.target });
         return v;
     }
 }

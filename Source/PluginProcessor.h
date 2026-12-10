@@ -145,8 +145,9 @@ class NextLevelProcessor : public juce::AudioProcessor
 {
 public:
     static constexpr int numBands = 28; // bandas de 1/3 de octava, 31 Hz a 16 kHz
-    static inline const juce::StringArray genres { "Sin referencia", "Pop", "Hip-Hop / Trap", "EDM", "Rock",
-                                                   "Reggaeton", "Jazz / Acustico", "Clasica", "Capturada" };
+    static inline const juce::StringArray genres { "Sin referencia", "Pop", "Hip-Hop / Trap", "EDM", "Rock", "Reggaeton",
+                                                   "Jazz / Acustico", "Clasica", "Feid (aprox.)", "Bad Bunny (aprox.)",
+                                                   "Daddy Yankee (aprox.)", "Rauw Alejandro (aprox.)", "Blessd (aprox.)", "Capturada" };
 
     juce::AudioProcessorValueTreeState apvts;
 
@@ -158,6 +159,8 @@ public:
 
     // --- Medidor LUFS ---
     LoudnessMeter meter;
+    std::atomic<float> autoGainDb { 3.0f };
+    float autoDb = 3.0f;
 
     // --- EQ grafico de 10 bandas (estilo API 560) ---
     static constexpr int numEq = 10;
@@ -248,6 +251,7 @@ public:
     {
         sampleRate = sr;
         meter.prepare (sr);
+        autoDb = 3.0f;
         lastEq.fill (1000.0f);
         for (auto& s : pqLast) s = PqState {};
         pqActive.fill (false);
@@ -304,7 +308,19 @@ public:
         inGain.setTargetValue (juce::Decibels::decibelsToGain (get ("input")));
         sat   .setTargetValue (get ("sat"));
         width .setTargetValue (get ("width"));
-        loud  .setTargetValue (juce::Decibels::decibelsToGain (get ("loud")));
+        // Loudness automatico: lleva la sonoridad (corto plazo) al objetivo LUFS, despacio para no bombear
+        const bool autoOn = get ("auto") > 0.5f;
+        if (autoOn)
+        {
+            const float st = meter.shortTerm.load();
+            if (st > -60.0f)
+            {
+                const float e = juce::jlimit (-3.0f, 3.0f, get ("target") - st);
+                autoDb = juce::jlimit (0.0f, 18.0f, autoDb + e * 0.15f * (float) n / (float) sampleRate);
+            }
+            autoGainDb.store (autoDb);
+        }
+        loud  .setTargetValue (juce::Decibels::decibelsToGain (autoOn ? autoDb : get ("loud")));
 
         const bool eqOn = get ("eqOn") > 0.5f;
         const float comp    = get ("comp");
@@ -527,6 +543,8 @@ private:
             p.add (std::make_unique<AudioParameterFloat> (ParameterID { eqIds[b], 1 }, String ("EQ ") + eqLabels[b],
                                                           NormalisableRange<float> (-12.0f, 12.0f, 0.1f), 0.0f));
         p.add (std::make_unique<AudioParameterBool> (ParameterID { "eqOn", 1 }, "EQ activo", true));
+        p.add (std::make_unique<AudioParameterBool> (ParameterID { "auto", 1 }, "Loudness automatico", true));
+        add ("target", "Objetivo (LUFS)", -14.0f, -5.0f, -9.0f);
 
         static const float defF[numPq] = { 60.0f, 150.0f, 400.0f, 1000.0f, 2500.0f, 5000.0f, 10000.0f, 16000.0f };
         for (int b = 0; b < numPq; ++b)

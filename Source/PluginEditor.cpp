@@ -4,7 +4,7 @@ namespace
 {
     // Curvas de referencia APROXIMADAS (nivel por banda de 1/3 de octava, en dB, relativo).
     // Son puntos de partida hechos a ojo, no mediciones de canciones reales: ajusta con "Capturar referencia".
-    const float anchorDb[7][10] = {
+    const float anchorDb[12][10] = {
         //  31   63  125  250  500   1k   2k   4k   8k  16k
         { -14,  -3,   0,  -3,  -6,  -9, -12, -15, -20, -30 }, // Pop
         {  -8,   0,   0,  -4,  -8, -11, -14, -17, -22, -32 }, // Hip-Hop / Trap
@@ -12,7 +12,13 @@ namespace
         { -16,  -5,  -1,  -2,  -5,  -8, -10, -13, -18, -27 }, // Rock
         { -10,   0,   0,  -5,  -9, -11, -13, -16, -21, -31 }, // Reggaeton
         { -20,  -8,  -2,  -1,  -4,  -8, -11, -15, -21, -30 }, // Jazz / Acustico
-        { -24, -12,  -4,  -1,  -3,  -8, -12, -17, -24, -34 }  // Clasica
+        { -24, -12,  -4,  -1,  -3,  -8, -12, -17, -24, -34 }, // Clasica
+        // Estilos por artista (APROXIMADOS, hechos a ojo: calibra con "Capturar referencia")
+        { -12,  -1,   0,  -4,  -8, -10, -12, -14, -17, -24 }, // Feid
+        {  -6,   1,   0,  -4,  -8, -11, -14, -17, -22, -31 }, // Bad Bunny
+        {  -9,   0,   1,  -3,  -6,  -9, -12, -15, -20, -29 }, // Daddy Yankee
+        { -10,   0,   0,  -3,  -7, -10, -12, -14, -17, -25 }, // Rauw Alejandro
+        { -10,  -1,   0,  -4,  -7, -10, -12, -14, -18, -26 }  // Blessd
     };
 
     // Interpola entre anclas separadas una octava (31.5 Hz ... 16 kHz)
@@ -112,7 +118,7 @@ std::array<float, TonalDisplay::N> TonalDisplay::reference (int genre, bool& val
     std::array<float, N> r {};
     valid = false;
 
-    if (genre >= 1 && genre <= 7)
+    if (genre >= 1 && genre <= 12)
     {
         float mean = 0.0f;
         for (size_t b = 0; b < (size_t) N; ++b)
@@ -569,6 +575,28 @@ NextLevelEditor::NextLevelEditor (NextLevelProcessor& p)
     addControl (out[0], "width",   "Ancho",    juce::Slider::RotaryHorizontalVerticalDrag);
     addControl (out[1], "loud",    "Loudness", juce::Slider::LinearVertical);
     addControl (out[2], "ceiling", "Techo",    juce::Slider::LinearVertical);
+    addControl (out[3], "target",  "Objetivo", juce::Slider::RotaryHorizontalVerticalDrag);
+
+    canvas.addAndMakeVisible (autoToggle);
+    autoAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "auto", autoToggle);
+    out[1].label.setFont (juce::Font (juce::FontOptions (12.0f)));
+
+    // Colores por seccion
+    const juce::Colour amber (0xfffbbf24), pink (0xfff472b6), violet (0xffa78bfa);
+    auto tint = [] (Control& c, juce::Colour col)
+    {
+        c.slider.setColour (juce::Slider::rotarySliderFillColourId, col);
+        c.slider.setColour (juce::Slider::trackColourId, col);
+        c.slider.setColour (juce::Slider::thumbColourId, col.brighter (0.6f));
+        c.label.setColour (juce::Label::textColourId, col.brighter (0.5f));
+    };
+    tint (inputCtl, amber);
+    for (auto& c : eqBands) tint (c, amber);
+    for (auto& c : dyn)     tint (c, pink);
+    for (auto& c : out)     tint (c, violet);
+    eqToggle.setColour (juce::ToggleButton::tickColourId, amber);
+    autoToggle.setColour (juce::ToggleButton::tickColourId, violet);
+    startTimerHz (5);
 
     // Presets: uno para toda la cadena y uno por seccion
     presetLabel.setText ("Preset:", juce::dontSendNotification);
@@ -585,6 +613,13 @@ NextLevelEditor::NextLevelEditor (NextLevelProcessor& p)
     setupBox (apiPresetBox, Presets::apiNames,  [this] (int i) { Presets::apply (proc.apvts, Presets::api (i)); });
     setupBox (dynPresetBox, Presets::dynNames,  [this] (int i) { Presets::apply (proc.apvts, Presets::dyn (i)); });
     setupBox (proPresetBox, Presets::proNames,  [this] (int i) { Presets::apply (proc.apvts, Presets::pro (i)); });
+}
+
+void NextLevelEditor::timerCallback()
+{
+    const bool autoOn = proc.apvts.getRawParameterValue ("auto")->load() > 0.5f;
+    out[1].label.setText (autoOn ? "Auto " + juce::String (proc.autoGainDb.load(), 1) : juce::String ("Loudness"),
+                          juce::dontSendNotification);
 }
 
 void NextLevelEditor::addControl (Control& c, const juce::String& id, const juce::String& name,
@@ -606,26 +641,32 @@ void NextLevelEditor::paint (juce::Graphics& g)
 
 void NextLevelEditor::paintCanvas (juce::Graphics& g)
 {
-    g.fillAll (juce::Colour (0xff1b1f26));
+    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff231a3d), 0.0f, 0.0f, juce::Colour (0xff0e1a26), 0.0f, 810.0f, false));
+    g.fillAll();
 
-    g.setColour (juce::Colour (0xff22d3ee));
+    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff22d3ee), 12.0f, 0.0f, juce::Colour (0xfff472b6), 340.0f, 0.0f, false));
     g.setFont (juce::Font (juce::FontOptions (22.0f, juce::Font::bold)));
     g.drawText ("NEXT LEVEL ESSENTIAL", 12, 10, 330, 30, juce::Justification::centredLeft);
 
-    g.setColour (juce::Colours::grey);
+    g.setColour (juce::Colours::white.withAlpha (0.45f));
     g.setFont (12.0f);
     g.drawText ("EQ API > Comp/Sat > EQ grafico > Salida > Balance", 660, 10, 288, 30, juce::Justification::centredRight);
 
-    for (auto* area : { &areaA, &areaB, &areaOut })
+    struct P { juce::Rectangle<int>* r; juce::uint32 c; const char* title; };
+    const P panels[] = { { &areaA,   0xfffbbf24, "1 \u00b7 EQ estilo API 560 (+/-12 dB)" },
+                         { &areaB,   0xfff472b6, "2 \u00b7 Compresor, saturacion y EQ sencillo" },
+                         { &areaOut, 0xffa78bfa, "4 \u00b7 Salida" } };
+    for (auto& p : panels)
     {
-        g.setColour (juce::Colour (0xff222831));
-        g.fillRoundedRectangle (area->toFloat(), 8.0f);
+        auto rf = p.r->toFloat();
+        g.setGradientFill (juce::ColourGradient (juce::Colour (p.c).withAlpha (0.26f), rf.getX(), rf.getY(),
+                                                 juce::Colour (0xff1b2029), rf.getX(), rf.getBottom(), false));
+        g.fillRoundedRectangle (rf, 8.0f);
+        g.setColour (juce::Colour (p.c));
+        g.fillRoundedRectangle (rf.withHeight (3.0f), 1.5f);
+        g.setFont (13.0f);
+        g.drawText (p.title, p.r->getX() + 12, p.r->getY() + 4, 330, 18, juce::Justification::centredLeft);
     }
-    g.setColour (juce::Colours::white.withAlpha (0.85f));
-    g.setFont (13.0f);
-    g.drawText ("1 · EQ estilo API 560 (+/-12 dB)", areaA.getX() + 12, areaA.getY() + 3, 360, 18, juce::Justification::centredLeft);
-    g.drawText ("2 · Compresor, saturacion y EQ sencillo", areaB.getX() + 12, areaB.getY() + 3, 360, 18, juce::Justification::centredLeft);
-    g.drawText ("4 · Salida", areaOut.getX() + 12, areaOut.getY() + 3, 200, 18, juce::Justification::centredLeft);
 }
 
 void NextLevelEditor::resized()
@@ -672,13 +713,14 @@ void NextLevelEditor::resized()
     }
 
     // 3 - EQ grafico + 4 - Salida
-    proEq.setBounds (rowC.removeFromLeft (700));
+    proEq.setBounds (rowC.removeFromLeft (660));
     rowC.removeFromLeft (8);
     areaOut = rowC;
+    autoToggle.setBounds (areaOut.getRight() - 68, areaOut.getY() + 2, 62, 20);
     {
         auto e = areaOut.reduced (8);
         e.removeFromTop (20);
-        const int w = e.getWidth() / 3;
+        const int w = e.getWidth() / (int) out.size();
         for (auto& c : out)
         {
             auto cell = e.removeFromLeft (w);

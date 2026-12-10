@@ -98,11 +98,11 @@ struct Canvas : public juce::Component
     void paint (juce::Graphics& g) override { if (onPaint) onPaint (g); }
 };
 
-class NextLevelEditor : public juce::AudioProcessorEditor
+class NextLevelEditor : public juce::AudioProcessorEditor, private juce::Timer
 {
 public:
     explicit NextLevelEditor (NextLevelProcessor& p);
-    ~NextLevelEditor() override { setLookAndFeel (nullptr); }
+    ~NextLevelEditor() override { stopTimer(); setLookAndFeel (nullptr); }
     void resized() override;
     void paint (juce::Graphics& g) override;
     void paintCanvas (juce::Graphics& g);
@@ -115,6 +115,7 @@ private:
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> att;
     };
 
+    void timerCallback() override;
     void addControl (Control& c, const juce::String& id, const juce::String& name,
                      juce::Slider::SliderStyle style, juce::Slider::TextEntryBoxPosition box = juce::Slider::TextBoxBelow);
 
@@ -131,14 +132,15 @@ private:
     juce::ComboBox genreBox;
     juce::TextButton captureButton { "Capturar referencia" }, resetButton { "Reiniciar curva" },
                      resetLufsButton { "Reiniciar integrado" };
-    juce::ToggleButton eqToggle { "EQ activo" };
+    juce::ToggleButton eqToggle { "EQ activo" }, autoToggle { "Auto" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> autoAtt;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> genreAtt;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> eqAtt;
 
     Control inputCtl;                // 1 - antes del EQ API
     std::array<Control, 10> eqBands; // 1 - EQ estilo API 560
     std::array<Control, 4> dyn;      // 2 - compresor, saturacion, graves, agudos
-    std::array<Control, 3> out;      // 4 - ancho, loudness, techo
+    std::array<Control, 4> out;      // 4 - ancho, loudness, techo, objetivo LUFS
     juce::Rectangle<int> areaA, areaB, areaOut;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (NextLevelEditor)

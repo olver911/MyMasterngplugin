@@ -107,6 +107,19 @@ struct Canvas : public juce::Component
     void paint (juce::Graphics& g) override { if (onPaint) onPaint (g); }
 };
 
+// Aspecto de equipo de rack: perillas oscuras con aguja, faders metalicos, LEDs, pantallas hundidas.
+class RackLookAndFeel : public juce::LookAndFeel_V4
+{
+public:
+    RackLookAndFeel();
+    void drawRotarySlider (juce::Graphics&, int x, int y, int w, int h, float pos, float a0, float a1, juce::Slider&) override;
+    void drawLinearSlider (juce::Graphics&, int x, int y, int w, int h, float sliderPos, float minPos, float maxPos,
+                           juce::Slider::SliderStyle, juce::Slider&) override;
+    void drawToggleButton (juce::Graphics&, juce::ToggleButton&, bool highlighted, bool down) override;
+    void drawComboBox (juce::Graphics&, int w, int h, bool down, int bx, int by, int bw, int bh, juce::ComboBox&) override;
+    void drawButtonBackground (juce::Graphics&, juce::Button&, const juce::Colour&, bool highlighted, bool down) override;
+};
+
 class NextLevelEditor : public juce::AudioProcessorEditor, private juce::Timer
 {
 public:
@@ -128,7 +141,7 @@ private:
     void addControl (Control& c, const juce::String& id, const juce::String& name,
                      juce::Slider::SliderStyle style, juce::Slider::TextEntryBoxPosition box = juce::Slider::TextBoxBelow);
 
-    juce::LookAndFeel_V4 laf;
+    RackLookAndFeel laf;
     NextLevelProcessor& proc;
     Canvas canvas;
     juce::Label presetLabel;

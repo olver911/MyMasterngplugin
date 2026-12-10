@@ -19,6 +19,11 @@ public:
     const std::array<float, N>& bandCenters() const { return centers; }
     bool hasSpectrum() const { return haveData; }
 
+    // Curva fina (1/12 de octava, 25 Hz a ~18 kHz), ya suavizada: es la que se dibuja
+    static constexpr int M = 114;
+    const std::array<float, M>& fineCurve() const { return fineDb; }
+    const std::array<float, M>& fineFreqs() const { return fineF; }
+
 private:
     static constexpr int fftOrder = 14;
     static constexpr int fftSize = 1 << fftOrder;
@@ -36,6 +41,10 @@ private:
     std::array<double, N> power {};
     std::array<float, N> curveDb {};   // curva normalizada (promedio 0 dB)
     std::array<float, N> centers {};
+    std::array<double, M> finePower {};
+    std::array<float, M> fineDb {};
+    std::array<float, M> fineF {};
+    std::vector<double> cum = std::vector<double> (fftSize / 2 + 1, 0.0);
     bool firstFrame = true, haveData = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TonalDisplay)

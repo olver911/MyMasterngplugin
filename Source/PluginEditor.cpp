@@ -37,6 +37,8 @@ TonalDisplay::TonalDisplay (NextLevelProcessor& p) : proc (p)
 {
     for (int b = 0; b < N; ++b)
         centers[(size_t) b] = 31.25f * std::pow (2.0f, (float) b / 3.0f);
+    for (int k = 0; k < M; ++k)
+        fineF[(size_t) k] = 25.0f * std::pow (2.0f, (float) k / 12.0f);
 
     proc.fifo.reset();
     startTimerHz (30);
@@ -74,43 +76,77 @@ void TonalDisplay::analyse()
     double sr = proc.getSampleRate();
     if (sr <= 0.0) sr = 44100.0;
     const double binHz = sr / (double) fftSize;
+    const int nbins = fftSize / 2;
 
-    std::array<double, N> bandPower {};
+    // Potencia acumulada por bin (para sumar rangos de frecuencia rapido)
+    cum[0] = 0.0;
+    for (int i = 0; i < nbins; ++i)
+        cum[(size_t) i + 1] = cum[(size_t) i] + (double) fftData[(size_t) i] * (double) fftData[(size_t) i];
+
+    // Banda deslizante de 2/3 de octava, un punto cada 1/12 de octava
+    std::array<double, M> now {};
     double total = 0.0;
-    for (int b = 0; b < N; ++b)
+    for (size_t k = 0; k < (size_t) M; ++k)
     {
-        const double lo = centers[(size_t) b] / 1.12246;
-        const double hi = centers[(size_t) b] * 1.12246;
+        const double f  = (double) fineF[k];
+        const double lo = f / 1.25992, hi = f * 1.25992;
         const int i0 = juce::jmax (1, (int) std::ceil (lo / binHz));
-        const int i1 = juce::jmin (fftSize / 2 - 1, (int) std::floor (hi / binHz));
-        double s = 0.0;
-        for (int i = i0; i <= i1; ++i)
-            s += (double) fftData[(size_t) i] * (double) fftData[(size_t) i];
-        bandPower[(size_t) b] = s;
+        const int i1 = juce::jmin (nbins - 1, (int) std::floor (hi / binHz));
+        double s;
+        if (i1 - i0 + 1 >= 3)
+            s = cum[(size_t) i1 + 1] - cum[(size_t) i0];
+        else // pocas muestras en graves: promedio de bins vecinos por el ancho de la banda
+        {
+            const int ic = juce::jlimit (2, nbins - 3, (int) std::lround (f / binHz));
+            s = (cum[(size_t) ic + 2] - cum[(size_t) ic - 1]) / 3.0 * ((hi - lo) / binHz);
+        }
+        now[k] = s;
         total += s;
     }
 
     if (total < 1.0e-9) return; // silencio: mantiene la ultima curva
 
-    // Promedio lento (~3 s), como un medidor de balance tonal
+    // Promedio lento en el tiempo (~3 s)
     const double hop = (double) (fftSize / 2) / sr;
     const double alpha = std::exp (-hop / 3.0);
-    for (size_t b = 0; b < (size_t) N; ++b)
-        power[b] = firstFrame ? bandPower[b] : alpha * power[b] + (1.0 - alpha) * bandPower[b];
+    for (size_t k = 0; k < (size_t) M; ++k)
+        finePower[k] = firstFrame ? now[k] : alpha * finePower[k] + (1.0 - alpha) * now[k];
 
     firstFrame = false;
     haveData = true;
 
-    std::array<double, N> db {};
+    // A dB y suavizado en frecuencia (kernel triangular de 9 puntos) para que la curva se vea como "olas"
+    std::array<double, M> raw {}, sm {};
+    for (size_t k = 0; k < (size_t) M; ++k)
+        raw[k] = 10.0 * std::log10 (juce::jmax (finePower[k], 1.0e-20));
+    static const double w[9] = { 1.0, 2.0, 3.0, 4.0, 5.0, 4.0, 3.0, 2.0, 1.0 };
+    for (int k = 0; k < M; ++k)
+    {
+        double acc = 0.0, ws = 0.0;
+        for (int j = -4; j <= 4; ++j)
+        {
+            acc += w[j + 4] * raw[(size_t) juce::jlimit (0, M - 1, k + j)];
+            ws  += w[j + 4];
+        }
+        sm[(size_t) k] = acc / ws;
+    }
+
+    // Valores por banda (para comparar con las referencias): se leen de la curva suavizada
+    std::array<double, N> bandDb {};
     double mean = 0.0;
     for (size_t b = 0; b < (size_t) N; ++b)
     {
-        db[b] = 10.0 * std::log10 (juce::jmax (power[b], 1.0e-20));
-        mean += db[b];
+        const double pos = juce::jlimit (0.0, (double) (M - 1), 12.0 * std::log2 ((double) centers[b] / 25.0));
+        const int i = juce::jmin (M - 2, (int) pos);
+        const double fr = pos - (double) i;
+        bandDb[b] = sm[(size_t) i] * (1.0 - fr) + sm[(size_t) i + 1] * fr;
+        mean += bandDb[b];
     }
     mean /= (double) N;
     for (size_t b = 0; b < (size_t) N; ++b)
-        curveDb[b] = (float) (db[b] - mean);
+        curveDb[b] = (float) (bandDb[b] - mean);
+    for (size_t k = 0; k < (size_t) M; ++k)
+        fineDb[k] = (float) (sm[k] - mean);
 }
 
 std::array<float, TonalDisplay::N> TonalDisplay::reference (int genre, bool& valid) const
@@ -182,43 +218,79 @@ void TonalDisplay::paint (juce::Graphics& g)
         g.drawText (m.t, (int) xOf (m.f) - 20, (int) plot.getBottom() + 4, 40, 14, juce::Justification::centred);
     }
 
-    // Referencia
+    // Referencia (interpolada a la rejilla fina para que se vea suave)
     const int genre = (int) proc.apvts.getRawParameterValue ("genre")->load();
     bool valid = false;
     const auto ref = reference (genre, valid);
 
+    std::array<float, M> refFine {};
+    if (valid)
+        for (size_t k = 0; k < (size_t) M; ++k)
+        {
+            const float pos = juce::jlimit (0.0f, (float) (N - 1), 3.0f * std::log2 (fineF[k] / 31.25f));
+            const size_t i = (size_t) juce::jmin (N - 2, (int) pos);
+            refFine[k] = ref[i] + (ref[i + 1] - ref[i]) * (pos - (float) i);
+        }
+
     if (valid)
     {
         juce::Path band, line;
-        for (size_t b = 0; b < (size_t) N; ++b)
+        for (size_t k = 0; k < (size_t) M; ++k)
         {
-            const float x = xOf (centers[b]);
-            const float y = yOf (ref[b] + tilt (centers[b]));
-            const float yu = yOf (ref[b] + tilt (centers[b]) + toleranceDb);
-            b == 0 ? band.startNewSubPath (x, yu) : band.lineTo (x, yu);
-            b == 0 ? line.startNewSubPath (x, y)  : line.lineTo (x, y);
+            const float x = xOf (fineF[k]);
+            const float t = refFine[k] + tilt (fineF[k]);
+            k == 0 ? band.startNewSubPath (x, yOf (t + toleranceDb)) : band.lineTo (x, yOf (t + toleranceDb));
+            k == 0 ? line.startNewSubPath (x, yOf (t))               : line.lineTo (x, yOf (t));
         }
-        for (int b = N - 1; b >= 0; --b)
-            band.lineTo (xOf (centers[(size_t) b]), yOf (ref[(size_t) b] + tilt (centers[(size_t) b]) - toleranceDb));
+        for (int k = M - 1; k >= 0; --k)
+            band.lineTo (xOf (fineF[(size_t) k]), yOf (refFine[(size_t) k] + tilt (fineF[(size_t) k]) - toleranceDb));
         band.closeSubPath();
 
         g.setColour (juce::Colour (0xff4aa3ff).withAlpha (0.18f));
         g.fillPath (band);
         g.setColour (juce::Colour (0xff4aa3ff).withAlpha (0.8f));
-        g.strokePath (line, juce::PathStrokeType (1.2f));
+        g.strokePath (line, juce::PathStrokeType (1.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     }
 
-    // Curva medida (verde dentro del rango, naranja fuera)
+    // Curva medida: suave, verde dentro del rango y naranja fuera
     if (haveData)
     {
-        auto pt = [&] (size_t i) { return juce::Point<float> (xOf (centers[i]), yOf (curveDb[i] + tilt (centers[i]))); };
-        for (size_t b = 0; b + 1 < (size_t) N; ++b)
+        auto pt = [&] (size_t k) { return juce::Point<float> (xOf (fineF[k]), yOf (fineDb[k] + tilt (fineF[k]))); };
+
+        juce::Path area;
+        area.startNewSubPath (xOf (fineF[0]), plot.getBottom());
+        for (size_t k = 0; k < (size_t) M; ++k) area.lineTo (pt (k));
+        area.lineTo (xOf (fineF[(size_t) M - 1]), plot.getBottom());
+        area.closeSubPath();
+        g.setColour (juce::Colours::white.withAlpha (0.05f));
+        g.fillPath (area);
+
+        juce::Path run;
+        juce::Colour runCol;
+        bool open = false;
+        auto flush = [&]
         {
-            const bool inside = ! valid || std::abs (curveDb[b + 1] - ref[b + 1]) <= toleranceDb;
-            g.setColour (! valid ? juce::Colour (0xffe5e7eb)
-                                 : inside ? juce::Colour (0xff4ade80) : juce::Colour (0xfffbbf24));
-            g.drawLine (juce::Line<float> (pt (b), pt (b + 1)), 2.5f);
+            if (! open) return;
+            g.setColour (runCol);
+            g.strokePath (run, juce::PathStrokeType (2.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            open = false;
+        };
+        for (size_t k = 0; k + 1 < (size_t) M; ++k)
+        {
+            const bool inside = ! valid || std::abs (fineDb[k + 1] - refFine[k + 1]) <= toleranceDb;
+            const juce::Colour col = ! valid ? juce::Colour (0xffe5e7eb)
+                                             : inside ? juce::Colour (0xff4ade80) : juce::Colour (0xfffbbf24);
+            if (! open || col != runCol)
+            {
+                flush();
+                run.clear();
+                run.startNewSubPath (pt (k));
+                runCol = col;
+                open = true;
+            }
+            run.lineTo (pt (k + 1));
         }
+        flush();
     }
     else
     {
@@ -448,8 +520,8 @@ void ProEqDisplay::paint (juce::Graphics& g)
     if (spec.hasSpectrum())
     {
         juce::Path sp;
-        const auto& cv = spec.curve();
-        const auto& ce = spec.bandCenters();
+        const auto& cv = spec.fineCurve();
+        const auto& ce = spec.fineFreqs();
         sp.startNewSubPath (freqToX (ce[0]), pl.getBottom());
         for (size_t b = 0; b < cv.size(); ++b)
         {

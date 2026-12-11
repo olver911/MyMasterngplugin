@@ -121,6 +121,38 @@ public:
     int getSliderThumbRadius (juce::Slider&) override { return 10; }
 };
 
+// Pantalla de inicio con el logo "N" que se desvanece sola (clic para saltarla)
+struct Splash : public juce::Component, private juce::Timer
+{
+    juce::Image logo;
+    Splash() { startTimerHz (30); }
+    void paint (juce::Graphics& g) override
+    {
+        auto b = getLocalBounds().toFloat();
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0xff2c2e30), 0.0f, 0.0f, juce::Colour (0xff121314), 0.0f, b.getHeight(), false));
+        g.fillAll();
+        if (logo.isValid())
+        {
+            auto area = b.withSizeKeepingCentre (b.getWidth() * 0.62f, b.getHeight() * 0.72f).translated (0.0f, -b.getHeight() * 0.05f);
+            g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
+            g.drawImage (logo, area, juce::RectanglePlacement::centred);
+            g.setColour (juce::Colour (0xffa9b0b6));
+            g.setFont (juce::Font (juce::FontOptions (juce::jmax (12.0f, b.getHeight() * 0.045f), juce::Font::bold)));
+            g.drawText ("E S S E N T I A L", juce::Rectangle<float> (0.0f, area.getBottom() + b.getHeight() * 0.01f, b.getWidth(), b.getHeight() * 0.07f),
+                        juce::Justification::centred);
+        }
+    }
+    void mouseDown (const juce::MouseEvent&) override { frame = 1000; }
+private:
+    void timerCallback() override
+    {
+        ++frame;
+        if (frame > 60) setAlpha (juce::jmax (0.0f, 1.0f - (float) (frame - 60) / 18.0f));
+        if (frame > 78) { stopTimer(); setVisible (false); }
+    }
+    int frame = 0;
+};
+
 class NextLevelEditor : public juce::AudioProcessorEditor, private juce::Timer
 {
 public:
@@ -145,6 +177,8 @@ private:
     RackLookAndFeel laf;
     NextLevelProcessor& proc;
     Canvas canvas;
+    Splash splash;
+    juce::Image logoMark;
     juce::Label presetLabel;
     juce::ComboBox presetBox, apiPresetBox, dynPresetBox, proPresetBox;
     TonalDisplay tonal;

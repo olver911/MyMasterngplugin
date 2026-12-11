@@ -19,6 +19,10 @@ juce_add_plugin(NextLevelEssential
     NEEDS_MIDI_OUTPUT FALSE
     COPY_PLUGIN_AFTER_BUILD FALSE)
 
+juce_add_binary_data(NLEAssets SOURCES
+    Assets/logo_full.png
+    Assets/logo_mark.png)
+
 target_sources(NextLevelEssential PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginProcessor.h
@@ -32,7 +36,8 @@ target_compile_definitions(NextLevelEssential PUBLIC
     JUCE_VST3_CAN_REPLACE_VST2=0)
 
 target_link_libraries(NextLevelEssential
-    PRIVATE juce::juce_audio_utils
+    PRIVATE NLEAssets
+            juce::juce_audio_utils
             juce::juce_dsp
     PUBLIC juce::juce_recommended_config_flags
            juce::juce_recommended_warning_flags)

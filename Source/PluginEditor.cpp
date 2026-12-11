@@ -1,4 +1,5 @@
 #include "PluginEditor.h"
+#include <BinaryData.h>
 
 namespace
 {
@@ -850,6 +851,9 @@ NextLevelEditor::NextLevelEditor (NextLevelProcessor& p)
     eqToggle.setColour (juce::ToggleButton::tickColourId, juce::Colour (0xffffa31a));
     autoToggle.setColour (juce::ToggleButton::tickColourId, juce::Colour (0xffff6a3d));
     startTimerHz (5);
+    splash.logo = juce::ImageFileFormat::loadFrom (BinaryData::logo_full_png, (size_t) BinaryData::logo_full_pngSize);
+    logoMark    = juce::ImageFileFormat::loadFrom (BinaryData::logo_mark_png, (size_t) BinaryData::logo_mark_pngSize);
+    addAndMakeVisible (splash); // al final: queda por encima de todo
 
     // Presets: uno para toda la cadena y uno por seccion
     presetLabel.setText ("Preset:", juce::dontSendNotification);
@@ -942,12 +946,17 @@ void NextLevelEditor::paintCanvas (juce::Graphics& g)
     screw (9.0f, 794.0f); screw (951.0f, 794.0f);
 
     // Titulo grabado (tipografia clasica)
-    const juce::Font titleFont (juce::FontOptions ("Georgia", 21.0f, juce::Font::bold));
+    if (logoMark.isValid())
+    {
+        g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
+        g.drawImage (logoMark, juce::Rectangle<float> (26.0f, 5.0f, 40.0f, 40.0f), juce::RectanglePlacement::centred);
+    }
+    const juce::Font titleFont (juce::FontOptions ("Georgia", 19.5f, juce::Font::bold));
     g.setFont (titleFont);
     g.setColour (juce::Colours::black.withAlpha (0.7f));
-    g.drawText ("NEXT LEVEL ESSENTIAL", 31, 13, 320, 28, juce::Justification::centredLeft);
+    g.drawText ("NEXT LEVEL ESSENTIAL", 73, 13, 270, 28, juce::Justification::centredLeft);
     g.setColour (cream);
-    g.drawText ("NEXT LEVEL ESSENTIAL", 30, 12, 320, 28, juce::Justification::centredLeft);
+    g.drawText ("NEXT LEVEL ESSENTIAL", 72, 12, 270, 28, juce::Justification::centredLeft);
 
     g.setColour (cream.withAlpha (0.6f));
     g.setFont (11.0f);
@@ -995,6 +1004,7 @@ void NextLevelEditor::resized()
     const float scale = (float) getWidth() / 960.0f;
     canvas.setTransform (juce::AffineTransform::scale (scale));
     canvas.setBounds (0, 0, 960, 810);
+    splash.setBounds (getLocalBounds());
 
     auto r = juce::Rectangle<int> (0, 0, 960, 810).reduced (18, 12);
     r.removeFromTop (38);

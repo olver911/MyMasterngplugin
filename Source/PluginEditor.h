@@ -118,6 +118,7 @@ public:
     void drawToggleButton (juce::Graphics&, juce::ToggleButton&, bool highlighted, bool down) override;
     void drawComboBox (juce::Graphics&, int w, int h, bool down, int bx, int by, int bw, int bh, juce::ComboBox&) override;
     void drawButtonBackground (juce::Graphics&, juce::Button&, const juce::Colour&, bool highlighted, bool down) override;
+    int getSliderThumbRadius (juce::Slider&) override { return 10; }
 };
 
 class NextLevelEditor : public juce::AudioProcessorEditor, private juce::Timer
@@ -161,7 +162,7 @@ private:
 
     Control inputCtl;                // 1 - antes del EQ API
     std::array<Control, 10> eqBands; // 1 - EQ estilo API 560
-    std::array<Control, 4> dyn;      // 2 - compresor, saturacion, graves, agudos
+    std::array<Control, 6> dyn;      // 2 - compresor, drive, paralelo, color, graves, agudos
     std::array<Control, 4> out;      // 4 - ancho, loudness, techo, objetivo LUFS
     juce::Rectangle<int> areaA, areaB, areaOut;
 

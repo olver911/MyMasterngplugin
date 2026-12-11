@@ -138,7 +138,7 @@ private:
 
 
 // Next Level Essential: procesador de master "todo en uno".
-// Cadena: Input -> EQ estilo API 560 -> compresor multibanda -> saturacion -> EQ sencillo (graves/agudos)
+// Cadena: Input -> EQ estilo API 560 -> color analogico -> compresor multibanda -> saturacion EN PARALELO -> EQ sencillo (graves/agudos)
 //         -> EQ grafico estilo Pro-Q -> ancho -> Compresor multibanda (3 bandas)
 //         -> Saturacion -> Ancho estereo -> Loudness -> Limitador (techo)
 class NextLevelProcessor : public juce::AudioProcessor
@@ -278,9 +278,21 @@ public:
         bandHigh.setTimes (sr,  5.0f, 100.0f);
 
         inGain.reset (sr, 0.03); sat.reset (sr, 0.03);
+        satMix.reset (sr, 0.03); colorAmt.reset (sr, 0.03);
         width.reset (sr, 0.03);  loud.reset (sr, 0.03);
         inGain.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (get ("input")));
         sat   .setCurrentAndTargetValue (get ("sat"));
+        satMix.setCurrentAndTargetValue (get ("satMix"));
+        colorAmt.setCurrentAndTargetValue (get ("color"));
+        {
+            const float lp = (float) juce::jmin (16000.0, sr * 0.45);
+            for (auto& f : wetHP) { f.coefficients = juce::dsp::IIR::Coefficients<float>::makeHighPass (sr, 90.0f, 0.707f); f.reset(); }
+            for (auto& f : wetLP) { f.coefficients = juce::dsp::IIR::Coefficients<float>::makeLowPass  (sr, lp, 0.707f);   f.reset(); }
+            for (auto& f : colorLow) f.reset();
+            for (auto& f : colorAir) f.reset();
+            lastColor = -1.0f;
+            dcX[0] = dcX[1] = dcY[0] = dcY[1] = 0.0f;
+        }
         width .setCurrentAndTargetValue (get ("width"));
         loud  .setCurrentAndTargetValue (juce::Decibels::decibelsToGain (get ("loud")));
     }
@@ -304,9 +316,12 @@ public:
         updateEq();
         updatePq();
         updateShelves();
+        updateColor();
 
         inGain.setTargetValue (juce::Decibels::decibelsToGain (get ("input")));
         sat   .setTargetValue (get ("sat"));
+        satMix.setTargetValue (get ("satMix"));
+        colorAmt.setTargetValue (get ("color"));
         width .setTargetValue (get ("width"));
         // Loudness automatico: lleva la sonoridad (corto plazo) al objetivo LUFS, despacio para no bombear
         const bool autoOn = get ("auto") > 0.5f;
@@ -356,6 +371,22 @@ public:
                     r = eq[b][1].processSample (r);
                 }
 
+            // Color analogico: saturacion suave tipo transformador/cinta (armonicos leves, sin cambiar el nivel)
+            const float cs = colorAmt.getNextValue();
+            if (cs > 0.0001f)
+            {
+                const float k = 1.0f + 0.4f * cs, bi = 0.08f * cs, tbi = std::tanh (bi);
+                auto colorSat = [&] (float x, int ch)
+                {
+                    const float y = (std::tanh (x * k + bi) - tbi) / k;
+                    const float o = y - dcX[ch] + 0.9995f * dcY[ch]; // bloqueo de continua
+                    dcX[ch] = y; dcY[ch] = o;
+                    return o;
+                };
+                l = colorSat (l, 0);
+                r = colorSat (r, 1);
+            }
+
             // Division en 3 bandas (Linkwitz-Riley, con all-pass para alinear fase)
             float lLo, lHi, rLo, rHi, lMid, lHigh, rMid, rHigh;
             xo1.processSample (0, l, lLo, lHi);
@@ -373,12 +404,23 @@ public:
             l = lLo * gLo + lMid * gMid + lHigh * gHigh;
             r = rLo * gLo + rMid * gMid + rHigh * gHigh;
 
-            // Saturacion
-            const float s   = sat.getNextValue();
-            const float pre = 1.0f + s * 3.0f;
-            const float norm = std::tanh (pre);
-            l = l * (1.0f - s) + (std::tanh (l * pre) / norm) * s;
-            r = r * (1.0f - s) + (std::tanh (r * pre) / norm) * s;
+            // Saturacion EN PARALELO: el camino seco queda intacto y el saturado (sin graves, sin aspereza) se mezcla debajo
+            const float drive = sat.getNextValue();
+            const float mixP  = satMix.getNextValue();
+            if (mixP > 0.0001f)
+            {
+                const float pre  = 1.0f + drive * 7.0f;
+                const float bias = 0.10f * drive;           // asimetria: armonicos pares (calidez)
+                const float tb   = std::tanh (bias);
+                const float wl = wetLP[0].processSample (wetHP[0].processSample ((std::tanh (l * pre + bias) - tb) / pre));
+                const float wr = wetLP[1].processSample (wetHP[1].processSample ((std::tanh (r * pre + bias) - tb) / pre));
+                l = l * (1.0f - 0.3f * mixP) + wl * mixP * 0.9f;
+                r = r * (1.0f - 0.3f * mixP) + wr * mixP * 0.9f;
+            }
+
+            // Tono analogico: calidez en graves y aire en agudos (segun "Color")
+            l = colorAir[0].processSample (colorLow[0].processSample (l));
+            r = colorAir[1].processSample (colorLow[1].processSample (r));
 
             // EQ sencillo de graves/agudos (despues del compresor y la saturacion)
             l = highShelf[0].processSample (lowShelf[0].processSample (l));
@@ -521,6 +563,18 @@ private:
         }
     }
 
+    void updateColor()
+    {
+        const float c = get ("color");
+        if (c == lastColor) return;
+        lastColor = c;
+        auto lo  = juce::dsp::IIR::Coefficients<float>::makeLowShelf  (sampleRate, 90.0f, 0.7f, juce::Decibels::decibelsToGain (1.8f * c));
+        auto air = juce::dsp::IIR::Coefficients<float>::makeHighShelf (sampleRate, (float) juce::jmin (11000.0, sampleRate * 0.45),
+                                                                       0.6f, juce::Decibels::decibelsToGain (2.2f * c));
+        for (auto& f : colorLow) f.coefficients = lo;
+        for (auto& f : colorAir) f.coefficients = air;
+    }
+
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
     {
         using namespace juce;
@@ -534,7 +588,9 @@ private:
         add ("low",     "Graves (dB)",         -6.0f,  6.0f, 0.0f);
         add ("high",    "Agudos (dB)",         -6.0f,  6.0f, 0.0f);
         add ("comp",    "Compresion",           0.0f,  1.0f, 0.3f);
-        add ("sat",     "Saturacion",           0.0f,  1.0f, 0.15f);
+        add ("sat",     "Drive saturacion",     0.0f,  1.0f, 0.30f);
+        add ("satMix",  "Saturacion paralela",  0.0f,  1.0f, 0.35f);
+        add ("color",   "Color analogico",      0.0f,  1.0f, 0.60f);
         add ("width",   "Ancho estereo",        0.0f,  2.0f, 1.0f);
         add ("loud",    "Loudness (dB)",        0.0f, 12.0f, 3.0f);
         add ("ceiling", "Techo (dB)",          -3.0f,  0.0f, -0.3f);
@@ -568,6 +624,9 @@ private:
     juce::dsp::Limiter<float> limiter;
     std::array<juce::dsp::IIR::Filter<float>, 2> lowShelf, highShelf;
     float lastLowDb = 1000.0f, lastHighDb = 1000.0f;
+    std::array<juce::dsp::IIR::Filter<float>, 2> colorLow, colorAir, wetHP, wetLP;
+    float lastColor = -1.0f;
+    float dcX[2] = { 0.0f, 0.0f }, dcY[2] = { 0.0f, 0.0f };
     Band bandLow, bandMid, bandHigh;
     std::array<std::array<juce::dsp::IIR::Filter<float>, 2>, numEq> eq;
     std::array<float, numEq> lastEq {};
@@ -577,7 +636,7 @@ private:
     std::array<bool, numPq> pqActive {};
     std::array<std::array<juce::dsp::IIR::Filter<float>, 2>, numPq> pq;
     std::array<std::array<juce::String, 5>, numPq> pqNames;
-    juce::SmoothedValue<float> inGain, sat, width, loud;
+    juce::SmoothedValue<float> inGain, sat, satMix, colorAmt, width, loud;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (NextLevelProcessor)
 };
